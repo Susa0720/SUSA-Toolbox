@@ -11,9 +11,14 @@
 #include <QWebEngineView>
 #include <QWidget>
 
+class QCryptographicHash;
+class QFile;
 class QGraphicsOpacityEffect;
 class QLabel;
 class QMimeData;
+class QNetworkAccessManager;
+class QNetworkReply;
+class QProcess;
 class QStackedLayout;
 class ToolLibrary;
 class ToolRunner;
@@ -222,6 +227,8 @@ public slots:
     QString testProxy();                         // {ok, ms, error}
     QString openDir(const QString &which);      // data / tools / trash / logs
     QString checkUpdate();                      // {ok, latest, current, url, error}
+    void downloadUpdate(const QString &tag, const QString &url, const QString &sha);   // P7 下载
+    void installUpdate();                       // P7 交接 SusaUpdater.exe 并退出
     QString verifyToken();                      // {ok, remaining, limit, error}
     void copyText(const QString &text);         // 写系统剪贴板
 
@@ -233,7 +240,22 @@ signals:
     void closeAsked();                           // 有工具在跑：网页弹关箱确认
     void importResult(const QString &json);      // 拖放进来的那批结果
     void pendingChanged(const QString &json);
+    void updateEvent(const QString &json);       // P7 下载进度 / 就绪 / 失败
+
+private:
+    void onDownloadPoll();                       // 轮询 curl 下了多少，推给网页
+    void onDownloadDone(int code, int status);   // 收尾：校验 / 报错 / 就绪
 
 private:
     ShellWindow *m_win = nullptr;
+
+    // 更新包下载：交给系统 curl.exe（QNAM 走这种代理会间歇卡死；curl 自带断点续传）
+    QProcess *m_dlProc = nullptr;
+    QTimer *m_dlPoll = nullptr;
+    QString m_dlTag;
+    QString m_dlPath;
+    QString m_dlSha;
+    QString m_dlUrl;
+    qint64 m_dlGot = 0;
+    qint64 m_dlTotal = 0;
 };

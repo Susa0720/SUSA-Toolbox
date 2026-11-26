@@ -76,6 +76,14 @@
       <section class="page" data-page="home">
         <div class="home-slot"></div>
         <div class="warn-stack" id="warnStack">
+          <div class="warn-bar" id="warnUpdate">
+            <span class="warn-txt" id="warnUpdTxt"></span>
+            <button class="warn-act" id="warnUpdAct">查看</button>
+            <button class="warn-x" id="warnUpdX" title="关闭">
+              <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
           <div class="warn-bar" id="warnPending">
             <span class="warn-txt" id="warnPendTxt"></span>
             <button class="warn-act" id="warnAct" hidden>全部添加</button>
@@ -211,6 +219,10 @@
               <div class="srow noline">
                 <div class="s-label">检查最新版本</div>
                 <button class="act" id="btnCheckUpdate">检查更新</button>
+              </div>
+              <div class="srow noline">
+                <div class="s-label">更新日志</div>
+                <button class="act" id="btnChangelog">打开 Release 页</button>
               </div>
             </div>
           </div>

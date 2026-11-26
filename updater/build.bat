@@ -1,0 +1,14 @@
+@echo off
+setlocal
+call "E:\Microsoft Visual Studio Build Tools 2022\VC\Auxiliary\Build\vcvars64.bat" >nul
+if errorlevel 1 (
+  echo [build] vcvars64.bat failed
+  exit /b 1
+)
+cd /d "%~dp0"
+cl /nologo /std:c++17 /O2 /MT /EHsc /DUNICODE /D_UNICODE updater.cpp /link /SUBSYSTEM:CONSOLE /OUT:SusaUpdater.exe shell32.lib advapi32.lib
+if errorlevel 1 (
+  echo [build] compile failed
+  exit /b 1
+)
+echo [build] ok: %~dp0SusaUpdater.exe

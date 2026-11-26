@@ -6,6 +6,7 @@
 #include <QColorDialog>
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QDir>
@@ -33,6 +34,8 @@
 #include <QLabel>
 #include <QMimeData>
 #include <QPainter>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QPropertyAnimation>
 #include <QQuickWidget>
 #include <QScreen>
@@ -1389,15 +1392,93 @@ QString ShellBridge::openDir(const QString &which)
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 
-// 查 GitHub Releases 最新版（P7 更新链路的第一环：先只做「检查」）
+namespace {
+
+// 补一位数字版本：a > b 返回 1，相等 0，小 -1。按 semver 2.0：先比主版本，
+// 再比预发布标识；有预发布后缀的小于同号正式版（0.1.0-alpha.1 < 0.1.0）。
+int semverCmp(const QString &lhs, const QString &rhs)
+{
+    auto split = [](QString v) {
+        v = v.trimmed();
+        if (v.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
+            v.remove(0, 1);
+        const int dash = v.indexOf(QLatin1Char('-'));
+        const QStringList nums = (dash < 0 ? v : v.left(dash)).split(QLatin1Char('.'));
+        const QStringList pre =
+            dash < 0 ? QStringList() : v.mid(dash + 1).split(QLatin1Char('.'));
+        return qMakePair(nums, pre);
+    };
+    const auto a = split(lhs);
+    const auto b = split(rhs);
+    for (int i = 0; i < qMax(a.first.size(), b.first.size()); ++i) {
+        const int x = i < a.first.size() ? a.first.at(i).toInt() : 0;
+        const int y = i < b.first.size() ? b.first.at(i).toInt() : 0;
+        if (x != y)
+            return x < y ? -1 : 1;
+    }
+    if (a.second.isEmpty() && b.second.isEmpty())
+        return 0;
+    if (a.second.isEmpty())
+        return 1;    // 正式版 > 同号预发布
+    if (b.second.isEmpty())
+        return -1;
+    for (int i = 0; i < qMax(a.second.size(), b.second.size()); ++i) {
+        if (i >= a.second.size())
+            return -1;    // 短的预发布更小（alpha < alpha.1）
+        if (i >= b.second.size())
+            return 1;
+        const QString x = a.second.at(i);
+        const QString y = b.second.at(i);
+        bool xNum = false;
+        bool yNum = false;
+        const int xi = x.toInt(&xNum);
+        const int yi = y.toInt(&yNum);
+        if (xNum && yNum) {
+            if (xi != yi)
+                return xi < yi ? -1 : 1;
+        } else if (xNum != yNum) {
+            return xNum ? -1 : 1;    // 数字标识 < 字母标识
+        } else if (x != y) {
+            return x.compare(y) < 0 ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+}   // namespace
+
+namespace {
+
+// 把设置里的代理翻成 QNetworkProxy：none 就是不代理（直连）
+QNetworkProxy proxyFromSettings(const QJsonObject &s)
+{
+    const QString type = s.value(QStringLiteral("proxyType")).toString();
+    const QString addr = s.value(QStringLiteral("proxyAddr")).toString().trimmed();
+    if ((type == QLatin1String("http") || type == QLatin1String("socks5")) && !addr.isEmpty()) {
+        const int c = addr.lastIndexOf(QLatin1Char(':'));
+        if (c > 0 && c < addr.size() - 1) {
+            QNetworkProxy p(type == QLatin1String("socks5") ? QNetworkProxy::Socks5Proxy
+                                                            : QNetworkProxy::HttpProxy);
+            p.setHostName(addr.left(c));
+            p.setPort(addr.mid(c + 1).toUShort());
+            return p;
+        }
+    }
+    return QNetworkProxy(QNetworkProxy::NoProxy);
+}
+
+}   // namespace
+
+// 查 GitHub Releases（P7）：列表接口默认含 pre-release，/releases/latest 会跳过它们
 QString ShellBridge::checkUpdate()
 {
     const QJsonObject s = m_win->settings();
     const QString token = s.value(QStringLiteral("ghToken")).toString().trimmed();
 
     QNetworkAccessManager nam;
+    nam.setProxy(proxyFromSettings(s));   // 系统代理开关关着，必须按设置自己接，否则 github.com 直连超时
     QNetworkRequest req(QUrl(QStringLiteral(
-        "https://api.github.com/repos/susakar1145/SUSA-Toolbox/releases/latest")));
+        "https://api.github.com/repos/susakar1145/SUSA-Toolbox/releases?per_page=5")));
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SUSA Toolbox"));
     req.setRawHeader("Accept", "application/vnd.github+json");
     if (!token.isEmpty())
@@ -1419,22 +1500,69 @@ QString ShellBridge::checkUpdate()
     const QByteArray body = reply->readAll();
 
     if (code == 200) {
-        const QJsonObject j = QJsonDocument::fromJson(body).object();
-        QString tag = j.value(QStringLiteral("tag_name")).toString();
-        if (tag.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
-            tag.remove(0, 1);
-        o.insert(QStringLiteral("ok"), true);
-        o.insert(QStringLiteral("latest"), tag);
-        o.insert(QStringLiteral("current"), QCoreApplication::applicationVersion());
-        o.insert(QStringLiteral("url"), j.value(QStringLiteral("html_url")).toString());
-        setSetting(QStringLiteral("lastCheck"),
-                   QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        QJsonObject rel;
+        const QJsonArray list = QJsonDocument::fromJson(body).array();
+        for (const QJsonValue &v : list) {
+            const QJsonObject r = v.toObject();
+            if (!r.value(QStringLiteral("draft")).toBool()) {   // 草稿不算发布
+                rel = r;
+                break;
+            }
+        }
+        if (rel.isEmpty()) {
+            o.insert(QStringLiteral("ok"), false);
+            o.insert(QStringLiteral("error"), QStringLiteral("仓库里还没有发布"));
+        } else {
+            QString tag = rel.value(QStringLiteral("tag_name")).toString();
+            if (tag.startsWith(QLatin1Char('v'), Qt::CaseInsensitive))
+                tag.remove(0, 1);
+            // 只认 win64 包；同一 Release 里可能还有源码包
+            QJsonObject asset;
+            const QJsonArray assets = rel.value(QStringLiteral("assets")).toArray();
+            for (const QJsonValue &av : assets) {
+                const QJsonObject a = av.toObject();
+                if (a.value(QStringLiteral("name")).toString().endsWith(
+                        QStringLiteral("-win64.zip"))) {
+                    asset = a;
+                    break;
+                }
+            }
+            QString sha;
+            const QString digest = asset.value(QStringLiteral("digest")).toString();
+            if (digest.startsWith(QStringLiteral("sha256:")))
+                sha = digest.mid(7);
+
+            const QString current = QCoreApplication::applicationVersion();
+            o.insert(QStringLiteral("ok"), true);
+            o.insert(QStringLiteral("latest"), tag);
+            o.insert(QStringLiteral("current"), current);
+            o.insert(QStringLiteral("hasUpdate"), semverCmp(tag, current) > 0);
+            o.insert(QStringLiteral("url"), rel.value(QStringLiteral("html_url")).toString());
+            o.insert(QStringLiteral("notes"), rel.value(QStringLiteral("body")).toString());
+            o.insert(QStringLiteral("published"),
+                     rel.value(QStringLiteral("published_at")).toString());
+            o.insert(QStringLiteral("prerelease"), rel.value(QStringLiteral("prerelease")).toBool());
+            o.insert(QStringLiteral("assetName"), asset.value(QStringLiteral("name")).toString());
+            o.insert(QStringLiteral("assetSize"), asset.value(QStringLiteral("size")).toDouble());
+            o.insert(QStringLiteral("assetUrl"),
+                     asset.value(QStringLiteral("browser_download_url")).toString());
+            o.insert(QStringLiteral("assetSha"), sha);
+            setSetting(QStringLiteral("lastCheck"),
+                       QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+        }
     } else {
+        const QString msg = QString::fromUtf8(body);
         o.insert(QStringLiteral("ok"), false);
         if (code == 404)
             o.insert(QStringLiteral("error"), QStringLiteral("仓库或 Release 还没建"));
-        else if (code == 401 || code == 403)
-            o.insert(QStringLiteral("error"), QStringLiteral("Token 无效或次数用完了"));
+        else if (code == 401)
+            o.insert(QStringLiteral("error"),
+                     QStringLiteral("Token 无效或无权限，把设置里的 Token 清空再试"));
+        else if (code == 403 || code == 429)
+            o.insert(QStringLiteral("error"),
+                     msg.contains(QStringLiteral("rate limit"), Qt::CaseInsensitive)
+                         ? QStringLiteral("GitHub 接口限流（匿名每小时 60 次），填个 Token 或稍后再试")
+                         : QStringLiteral("Token 无效或无权限"));
         else if (reply->error() != QNetworkReply::NoError)
             o.insert(QStringLiteral("error"), reply->errorString());
         else
@@ -1447,9 +1575,180 @@ QString ShellBridge::checkUpdate()
     return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
 }
 
-// 验一次 Token：查 rate_limit 拿配额（匿名 60/h，带 Token 5000/h）
-QString ShellBridge::verifyToken()
+namespace {
+
+// 发给网页的更新事件：phase = start / progress / ready / error / busy / blocked
+QString updateEventJson(const char *phase, const QJsonObject &extra = QJsonObject())
 {
+    QJsonObject o = extra;
+    o.insert(QStringLiteral("phase"), QString::fromLatin1(phase));
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+}   // namespace
+
+// P7 第二段：交系统 curl.exe 下新版本包到 updates\<tag>\
+// （QNetworkAccessManager 走用户这种 HTTP 代理会间歇卡死，curl 稳、还自带断点续传）
+void ShellBridge::downloadUpdate(const QString &tag, const QString &url, const QString &sha)
+{
+    if (m_dlProc) {
+        emit updateEvent(updateEventJson("busy"));
+        return;
+    }
+    if (tag.isEmpty() || url.isEmpty()) {
+        emit updateEvent(updateEventJson("error", {{QStringLiteral("error"), QStringLiteral("缺少下载地址")}}));
+        return;
+    }
+
+    QString curl = QStandardPaths::findExecutable(QStringLiteral("curl"));
+    if (curl.isEmpty())
+        curl = QStringLiteral("C:/Windows/System32/curl.exe");
+    if (!QFile::exists(curl)) {
+        emit updateEvent(updateEventJson("error", {{QStringLiteral("error"), QStringLiteral("系统里找不到 curl，下载更新用不了")}}));
+        return;
+    }
+
+    const QString dir = QCoreApplication::applicationDirPath() + QStringLiteral("/updates/") + tag;
+    QDir().mkpath(dir);
+    const QString name = QFileInfo(QUrl(url).path()).fileName();
+    m_dlTag = tag;
+    m_dlSha = sha.trimmed().toLower();
+    m_dlUrl = url;
+    m_dlPath = dir + QLatin1Char('/') + (name.isEmpty() ? QStringLiteral("update.zip") : name);
+    m_dlGot = 0;
+    m_dlTotal = 0;
+
+    QStringList args{QStringLiteral("-L"), QStringLiteral("--fail"), QStringLiteral("--silent"),
+                     QStringLiteral("--show-error"), QStringLiteral("-C"), QStringLiteral("-"),
+                     QStringLiteral("-o"), m_dlPath};
+    const QJsonObject s = m_win->settings();
+    const QString type = s.value(QStringLiteral("proxyType")).toString();
+    const QString addr = s.value(QStringLiteral("proxyAddr")).toString().trimmed();
+    if ((type == QLatin1String("http") || type == QLatin1String("socks5")) && !addr.isEmpty()) {
+        const QString scheme = type == QLatin1String("socks5") ? QStringLiteral("socks5h")
+                                                               : QStringLiteral("http");
+        args << QStringLiteral("--proxy")
+             << (addr.contains(QStringLiteral("://")) ? addr : scheme + QStringLiteral("://") + addr);
+    } else {
+        args << QStringLiteral("--noproxy") << QStringLiteral("*");   // 设置里没开代理就别被环境变量带走
+    }
+    args << url;
+
+    m_dlProc = new QProcess(this);
+    QObject::connect(m_dlProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                     [this](int code, QProcess::ExitStatus st) { onDownloadDone(code, st); });
+
+    if (!m_dlPoll) {
+        m_dlPoll = new QTimer(this);
+        QObject::connect(m_dlPoll, &QTimer::timeout, this, &ShellBridge::onDownloadPoll);
+    }
+    m_dlPoll->start(500);
+
+    emit updateEvent(updateEventJson("start", {{QStringLiteral("tag"), tag},
+                                              {QStringLiteral("path"), m_dlPath}}));
+    m_dlProc->start(curl, args);
+}
+
+// 每 0.5 秒看一次文件长了多少：curl 自己不报进度，看文件最实在
+void ShellBridge::onDownloadPoll()
+{
+    QFileInfo fi(m_dlPath);
+    const qint64 got = fi.exists() ? fi.size() : 0;
+    if (got == m_dlGot)
+        return;
+    m_dlGot = got;
+    emit updateEvent(updateEventJson(
+        "progress", {{QStringLiteral("got"), static_cast<double>(m_dlGot)},
+                     {QStringLiteral("total"), static_cast<double>(m_dlTotal)}}));
+}
+
+void ShellBridge::onDownloadDone(int code, int status)
+{
+    if (m_dlPoll)
+        m_dlPoll->stop();
+    const QString err = m_dlProc
+                            ? QString::fromLocal8Bit(m_dlProc->readAllStandardError()).trimmed()
+                            : QString();
+    if (m_dlProc) {
+        m_dlProc->deleteLater();
+        m_dlProc = nullptr;
+    }
+    const QFileInfo fi(m_dlPath);
+    const qint64 size = fi.exists() ? fi.size() : 0;
+
+    QString failed;
+    if (code != 0 || (status != QProcess::NormalExit && status != QProcess::CrashExit))
+        failed = err.isEmpty() ? QStringLiteral("下载中断（curl 退出码 %1）").arg(code) : err;
+    else if (status == QProcess::CrashExit || !fi.exists())
+        failed = QStringLiteral("下载失败：文件没落盘");
+    else if (!m_dlSha.isEmpty()) {
+        QFile file(m_dlPath);
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        if (!file.open(QIODevice::ReadOnly)) {
+            failed = QStringLiteral("校验时读不到下载的文件");
+        } else {
+            while (!file.atEnd())
+                hash.addData(file.read(1 << 20));
+            file.close();
+            if (QString::fromLatin1(hash.result().toHex()) != m_dlSha)
+                failed = QStringLiteral("下载的文件校验不通过（可能被截断或网络换过内容）");
+        }
+    }
+
+    if (!failed.isEmpty()) {
+        QFile::remove(m_dlPath);             // 坏包不留在 updates 里
+        m_win->writeLog(QStringLiteral("normal"), QStringLiteral("update download failed: ") + failed);
+        emit updateEvent(updateEventJson("error", {{QStringLiteral("error"), failed}}));
+        return;
+    }
+
+    m_dlGot = size;
+    m_win->writeLog(QStringLiteral("normal"),
+                    QStringLiteral("update downloaded: %1 (%2 bytes)").arg(m_dlPath).arg(size));
+    emit updateEvent(updateEventJson("ready", {{QStringLiteral("tag"), m_dlTag},
+                                               {QStringLiteral("path"), m_dlPath},
+                                               {QStringLiteral("size"), static_cast<double>(size)}}));
+}
+// P7 第三段：把更新交给 SusaUpdater.exe（等本进程退出后覆盖），然后自己退
+void ShellBridge::installUpdate()
+{
+    const QString root = QCoreApplication::applicationDirPath();
+    const QString exe = root + QStringLiteral("/SusaUpdater.exe");
+    if (m_dlPath.isEmpty() || !QFile::exists(m_dlPath)) {
+        emit updateEvent(updateEventJson("error", {{QStringLiteral("error"), QStringLiteral("更新包不在了，重新下载一次")}}));
+        return;
+    }
+    if (!QFile::exists(exe)) {
+        emit updateEvent(updateEventJson("error", {{QStringLiteral("error"), QStringLiteral("缺 SusaUpdater.exe，装不了")}}));
+        return;
+    }
+    // 有工具在跑就先别动：交接后它们会被强杀
+    const QString states = m_win->toolStatesJson();
+    if (states.contains(QStringLiteral("\"run\""))) {
+        emit updateEvent(updateEventJson("blocked"));
+        m_win->showToast(QStringLiteral("先关掉正在运行的工具，再装更新"));
+        return;
+    }
+    QStringList args{
+        QStringLiteral("--root"), root,
+        QStringLiteral("--package"), m_dlPath,
+        QStringLiteral("--tag"), m_dlTag,
+        QStringLiteral("--wait-pid"), QString::number(QCoreApplication::applicationPid()),
+        QStringLiteral("--relaunch"), QStringLiteral("SUSA Toolbox.exe"),
+    };
+    const bool started = QProcess::startDetached(exe, args, root);
+    m_win->writeLog(QStringLiteral("normal"),
+                    QStringLiteral("update handoff: %1 → %2").arg(started ? "ok" : "fail", m_dlPath));
+    if (!started) {
+        emit updateEvent(updateEventJson("error", {{QStringLiteral("error"), QStringLiteral("起不了 SusaUpdater.exe")}}));
+        return;
+    }
+    emit updateEvent(updateEventJson("installing", {{QStringLiteral("tag"), m_dlTag}}));
+    QTimer::singleShot(200, qApp, &QCoreApplication::quit);
+}
+
+// 验一次 Token：查 rate_limit 拿配额（匿名 60/h，带 Token 5000/h）
+QString ShellBridge::verifyToken(){
     const QString token = m_win->settings().value(QStringLiteral("ghToken")).toString().trimmed();
     QJsonObject o;
     if (token.isEmpty()) {

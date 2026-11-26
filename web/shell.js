@@ -17,6 +17,9 @@
   var states = {};         // id -> 'ghost' | 'start' | 'run' | 'err'（P3 由真实进程推来）
   var closing = {};        // id -> true：已点关闭，等进程真正退出（退出链最长约 3s）
   var mem = {};            // id -> bytes（P4，C++ 每 2s 推一次，仅主页可见时）
+  var UPDATE = null;       // P7：最近一次检查到的新版本 {tag,url,notes,assetUrl,assetSize,assetSha,ready,auto}
+  var updOff = false;      // 本次会话里点 × 关掉了更新条
+  var REPO_RELEASES = 'https://github.com/susakar1145/SUSA-Toolbox/releases';
   var warnOff = false;     // 本次开机已手动关掉内存提醒条
   var PENDING = [];        // 扫描发现、还没纳入顺序的工具（§7.1 通道①）
   var pendingOff = false;  // 本次运行已忽略新工具提醒（不落盘）
@@ -485,6 +488,34 @@
   // 提醒条只有一条槽，按 §9.3 排队：
   // ①发现新版本（P7）②发现 N 个新工具（P5）③后台工具 >3 建议减量
   function renderWarn() {
+    var uBar = document.getElementById('warnUpdate');
+    var uTxt = document.getElementById('warnUpdTxt');
+    var uAct = document.getElementById('warnUpdAct');
+    if (uBar && uTxt) {
+      // 忽略过的版本不再提醒（SET.ignoredVersion 落盘，重启也算数）
+      var showU = !!UPDATE && UPDATE.tag !== (SET.ignoredVersion || '') && !updOff;
+      uBar.classList.toggle('on', showU);
+      if (uAct) {
+        uAct.hidden = !showU || !!UPDATE && UPDATE.downloading && !UPDATE.ready;
+        if (showU) {
+          uAct.textContent = UPDATE.ready ? '立即重启' : (UPDATE.downloading ? '下载中' : '下载');
+          uAct.disabled = !!UPDATE.downloading && !UPDATE.ready;
+        }
+      }
+      if (showU) {
+        if (UPDATE.ready) {
+          uTxt.textContent = '新版本 ' + UPDATE.tag + ' 已就绪，重启即装上';
+        } else if (UPDATE.downloading) {
+          var pct = UPDATE.total > 0
+            ? Math.round(UPDATE.got * 100 / UPDATE.total)
+            : 0;
+          uTxt.textContent = '正在下载新版本 ' + UPDATE.tag + ' … ' + pct + '%';
+        } else {
+          uTxt.textContent = '发现新版本 ' + UPDATE.tag;
+        }
+      }
+    }
+
     var pBar = document.getElementById('warnPending');
     var pTxt = document.getElementById('warnPendTxt');
     var pAct = document.getElementById('warnAct');
@@ -509,6 +540,86 @@
       }
     }
   }
+
+  // 检查结果统一入库：有新版就摆上提醒条，没有就清掉
+  function applyCheck(r) {
+    if (!r || !r.ok) return;
+    if (r.hasUpdate) {
+      var same = UPDATE && UPDATE.tag === r.latest;
+      UPDATE = {
+        tag: r.latest, url: r.url, notes: r.notes,
+        assetName: r.assetName, assetUrl: r.assetUrl,
+        assetSize: r.assetSize, assetSha: r.assetSha,
+        ready: same ? !!UPDATE.ready : false
+      };
+      updOff = false;
+    } else {
+      UPDATE = null;
+    }
+    renderWarn();
+  }
+
+  // 下载更新包：C++ 起系统 curl 下到 updates\<版本>\，进度按文件大小轮询回来
+  function startDownload() {
+    if (!shell || !UPDATE || UPDATE.downloading || UPDATE.ready) return;
+    if (typeof shell.downloadUpdate !== 'function' || !UPDATE.assetUrl) return;
+    UPDATE.downloading = true;
+    UPDATE.got = 0;
+    UPDATE.total = UPDATE.assetSize || 0;
+    renderWarn();
+    shell.downloadUpdate(UPDATE.tag, UPDATE.assetUrl, UPDATE.assetSha || '');
+  }
+
+  function onUpdateEvent(json) {
+    var e = {};
+    try { e = JSON.parse(json) || {}; } catch (x) { return; }
+    if (e.phase === 'progress') {
+      if (!UPDATE) return;
+      UPDATE.downloading = true;
+      UPDATE.got = e.got || 0;
+      UPDATE.total = e.total || UPDATE.assetSize || 0;
+      renderWarn();
+    } else if (e.phase === 'ready') {
+      if (!UPDATE) return;
+      UPDATE.downloading = false;
+      UPDATE.ready = true;
+      UPDATE.path = e.path || '';
+      renderWarn();
+      toast('新版本 ' + UPDATE.tag + ' 已就绪，重启即装上');
+      if (SET.autoInstall && typeof shell.installUpdate === 'function') shell.installUpdate();
+    } else if (e.phase === 'error') {
+      // 失败了就把状态退回"可下载"，别让用户卡在"立即重启"上
+      if (UPDATE) { UPDATE.downloading = false; UPDATE.ready = false; UPDATE.got = 0; renderWarn(); }
+      toast(e.error || '下载失败');
+    } else if (e.phase === 'busy') {
+      if (UPDATE) { UPDATE.downloading = true; renderWarn(); }
+    } else if (e.phase === 'installing') {
+      toast('正在安装 ' + (e.tag || '') + '，马上重启…');
+    }
+  }
+
+  // 启动时静默查一次（checkOnStart）；失败不打扰，用户可在设置页手动点
+  function autoCheckUpdate() {
+    if (!shell || typeof shell.settingsJson !== 'function'
+        || typeof shell.checkUpdate !== 'function') return;
+    shell.settingsJson(function (json) {
+      var o = {};
+      try { o = JSON.parse(json) || {}; } catch (e) { return; }
+      SET = o.settings || SET;
+      if (!SET.checkOnStart) return;
+      shell.checkUpdate(function (res) {
+        var r = {};
+        try { r = JSON.parse(res) || {}; } catch (e) { return; }
+        applyCheck(r);
+        if (!r.ok || !r.hasUpdate) return;
+        later(function () {
+          if (SET.autoDownload || SET.autoInstall) startDownload();
+        });
+      });
+    });
+  }
+
+  function later(fn) { setTimeout(fn, 1200); }   // 让提醒条先亮一下再开始下
 
   function setPending(json) {
     try { PENDING = JSON.parse(json) || []; } catch (e) { PENDING = []; }
@@ -1370,14 +1481,44 @@
           chk.textContent = label;
           var r = {};
           try { r = JSON.parse(json) || {}; } catch (e) { r = {}; }
+          applyCheck(r);
           if (r.ok) {
-            if (r.latest && r.latest !== r.current) toast('发现新版本 ' + r.latest);
+            if (r.hasUpdate) toast('发现新版本 ' + r.latest);
             else toast('已是最新版本 ' + (r.current || ''));
             loadSettings();
           } else {
             toast(r.error || '检查失败');
           }
         });
+      });
+    }
+
+    var log = document.getElementById('btnChangelog');
+    if (log) {
+      log.addEventListener('click', function () {
+        if (!shell) return;
+        shell.openUrl((UPDATE && UPDATE.url) || REPO_RELEASES);
+      });
+    }
+
+    var uAct = document.getElementById('warnUpdAct');
+    if (uAct) {
+      uAct.addEventListener('click', function () {
+        if (!shell || !UPDATE) return;
+        if (UPDATE.ready) {
+          shell.installUpdate();
+        } else if (!UPDATE.downloading) {
+          startDownload();
+        }
+      });
+    }
+
+    var uX = document.getElementById('warnUpdX');
+    if (uX) {
+      uX.addEventListener('click', function () {
+        updOff = true;
+        if (UPDATE && UPDATE.tag) setSetting('ignoredVersion', UPDATE.tag);
+        renderWarn();
       });
     }
 
@@ -1461,6 +1602,7 @@
     if (shell && typeof shell.pendingJson === 'function') {
       shell.pendingJson(function (json) { setPending(json); });
     }
+    autoCheckUpdate();
   }
 
   if (typeof QWebChannel !== 'undefined' && typeof qt !== 'undefined' && qt.webChannelTransport) {
@@ -1477,6 +1619,9 @@
       }
       if (shell && shell.pendingChanged && shell.pendingChanged.connect) {
         shell.pendingChanged.connect(setPending);
+      }
+      if (shell && shell.updateEvent && shell.updateEvent.connect) {
+        shell.updateEvent.connect(onUpdateEvent);
       }
       if (shell && shell.toolState && shell.toolState.connect) {
         shell.toolState.connect(function (id, s) {

@@ -80,6 +80,7 @@ QJsonObject defaultSettings()
     o.insert(QStringLiteral("autoInstall"), false);
     o.insert(QStringLiteral("ghToken"), QString());                // 只读 Token，可留空
     o.insert(QStringLiteral("lastCheck"), QString());              // "yyyy-MM-dd HH:mm"，空＝从未
+    o.insert(QStringLiteral("ignoredVersion"), QString());         // 用户点 × 忽略掉的版本号
     return o;
 }
 
@@ -95,7 +96,7 @@ ToolLibrary::ToolLibrary(const QString &rootDir, QObject *parent)
 
 QString ToolLibrary::shellVersion()
 {
-    return QStringLiteral("0.1.0-alpha.1");   // 与设置页「关于」保持一致
+    return QStringLiteral("0.1.0-alpha.2");   // 与设置页「关于」保持一致
 }
 
 QString ToolLibrary::toolsDir() const

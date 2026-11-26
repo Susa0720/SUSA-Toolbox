@@ -56,8 +56,8 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 | P4 | 保活与资源（内存读数 / 软上限 3 提醒 / 后台降频开关） | 完成 |
 | P5 | 弹窗体系 + 导入三通道 + 移除进回收目录 | 完成（§16） |
 | P6 | 设置页 15 项 + `shell.json` 原子读写 + 主题/代理/日志级别 | 完成（§17） |
-| P7 | 更新链路（查 Release / 下载 / `SusaUpdater.exe` 交接重启 / 提醒条排队） | 未开工（§20 有前置注意点） |
-| P8 | 打包（`windeployqt --webenginewidgets` + 依赖核对） | 完成（§18 / §19） |
+| P7 | 更新链路（查 Release / 下载 / `SusaUpdater.exe` 交接重启 / 提醒条排队） | 完成（§21），已发 `v0.1.0-alpha.2` |
+| P8 | 打包（`windeployqt --webenginewidgets` + 依赖核对） | 完成（§18 / §19），打包脚本 `pack.ps1` |
 
 ## 5. 契约（`plan.md` §4，实现时不可违背）
 
@@ -230,3 +230,24 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 - 联网一律走 `HTTP(S)_PROXY=http://127.0.0.1:12450`（按用户在 m00350 指定）。
 - **P7 前置注意点（重要）**：`shellwindow.cpp:1400` 现在请求的是 `api.github.com/repos/.../releases/latest`，这个接口**只认正式版**，pre-release 一律跳过 —— v0.1.0-alpha.1 已发布也查不到。P7 要改成 `GET /releases?per_page=1`（默认包含 pre-release）或 `GET /releases` 后自己挑，否则「检查更新」永远空。
 - 另一个实测点：走代理时未授权的 GitHub API 会撞出口 IP 的限流（实测 403 `API rate limit exceeded for 103.76.86.11`）。箱子匿名查更新的降级文案要能区分 404（无发布）与 403/429（限流），否则会误报「已是最新」。
+## 21. P7 自更新链路（2026-11-26）
+
+四段全部落地并实测通过，发版 `v0.1.0-alpha.2`。
+
+**检查**：`ShellBridge::checkUpdate()` GET `https://api.github.com/repos/susakar1145/SUSA-Toolbox/releases?per_page=5`，取第一个 `draft=false`（这一接口含 pre-release），资产挑 `name` 以 `-win64.zip` 结尾，摘要取字段 `digest` 的 `sha256:` 段。版本比较用匿名命名空间里的 `semverCmp()`（去 `v`、正式版大于同号预发布、数字标识小于字母标识）。错误分档：404「仓库或 Release 还没建」、401「Token 无效或无权限」、403/429 按 body 含 `rate limit` 分「接口限流（匿名每小时 60 次）」与「Token 无效」。
+
+**下载**：**不用 QNetworkAccessManager**——实测走用户那个 HTTP 代理（`127.0.0.1:12450`）会周期性 `Operation canceled` 停顿，300 秒最多下到 33.8 MB。改调系统 `curl.exe`（`QStandardPaths::findExecutable("curl")`，回退 `C:/Windows/System32/curl.exe`）：`-L --fail --silent --show-error -C - -o <updates\<tag>\<资产名>>`，设了代理加 `--proxy http://<addr>`（socks5 走 `socks5h://` 让代理解析 DNS），没设代理加 `--noproxy *`。进度靠 `QTimer` 每 500 ms 读一次文件大小；`finished` 后流式算 `QCryptographicHash::Sha256` 比对 `digest`，不符就删包报错。实测 115 MB / 约 31 秒下完、摘要一致。
+
+**交接安装**：`installUpdate()` 检查包在不在、`SusaUpdater.exe` 在不在、当前有没有工具在跑（有就 `blocked` + toast「先关掉正在运行的工具」），然后 `startDetached(SusaUpdater.exe --root <安装目录> --package <包> --tag <版本> --wait-pid <箱子PID> --relaunch "SUSA Toolbox.exe")`，200 ms 后自己退。更新器（`updater\updater.cpp`，Win32+C++17、`/MT`、184 KB、无 Qt）等 PID 消失 → `tar.exe -xf` 解到 `updates\_stage-<tag>` → 校验包内有主程序 → 备份同名旧文件到 `updates\backup-<yyyyMMdd-HHmmss>` → 递归覆盖 → 失败回滚 → 重新拉起。退出码 0/2/3/4/5。
+
+**端到端实测**（0.0.9 假版本 → 装 alpha.1 包）：提醒条「发现新版本 0.1.0-alpha.1 [下载]」→ 点下载 8%…100% → 「新版本已就绪，重启即装上 [立即重启]」→ 点立即重启 → 日志 `updater-20261126-233349.log`：`wait: pid 42432 exited` → `extracted 69 file(s)` → `backup-20261126-233349 (1 file(s) saved)` → `copied 69 file(s) into root` → `stage dir removed` → `relaunched pid=18892` → `exit code 0`；重启后 exe 内含 `0.1.0-alpha.1` 版本串。
+
+**踩过的坑**
+1. **发出去的 zip 必须平铺**：第一次用 `tar -a -cf zip dist\SUSA-Toolbox-x` 打包，包里带一层 `SUSA-Toolbox-x/` 顶层目录，更新器校验「包内有 `SUSA Toolbox.exe`」直接失败（退出码 3）。改成 `tar -a -cf out.zip -C <dist目录> .`，条目变 `./xxx`，解压后主程序就在根上。
+2. **PowerShell 5.1 脚本要 UTF-8 BOM**：无 BOM 的中文 `pack.ps1` 被按 ANSI 读，引号错位报 `The string is missing the terminator`。与 `.json` 相反（配置绝不能带 BOM），`.ps1` 必须带。
+3. **`Continue='Stop'` 会被 windeployqt 的 stderr 警告打断**（`qtposition_nmea` 缺 `Qt6SerialPort.dll` 的 warning + 退出码 1）：调用前后临时切 `Continue`，成功与否看产物不看退出码。
+4. 失败状态要能退回：一开始 `phase=error` 只清 `downloading`，提醒条仍停在「立即重启」，用户点只会看到「更新包不在了」。现在 error 里连 `ready` 一起清，条子回到「[下载]」。
+
+**打包脚本**：新增 `pack.ps1`（`.\pack.ps1 -Version 0.1.0-alpha.2`）：清旧 dist → 复制 exe → windeployqt → 手补 VC143 CRT → 翻译裁 en/zh_CN/zh_TW → 带上 `updater\SusaUpdater.exe` → 预置空 `tools\ data\ updates\` → 打平铺 zip 并打印 sha256。本次产物 70 文件 / 240 MB，zip 110.02 MB，`sha256 16c3dcb8…ba7c`。
+
+**发版**：`v0.1.0-alpha.2`（pre-release，资产 `SUSA-Toolbox-0.1.0-alpha.2-win64.zip`，digest 与本地 zip 一致）。发布说明里写明：alpha.1 的包里没有 `SusaUpdater.exe`，那一版无法自动更新，需要手动替换一次。
