@@ -56,8 +56,8 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 | P4 | 保活与资源（内存读数 / 软上限 3 提醒 / 后台降频开关） | 完成 |
 | P5 | 弹窗体系 + 导入三通道 + 移除进回收目录 | 完成（§16） |
 | P6 | 设置页 15 项 + `shell.json` 原子读写 + 主题/代理/日志级别 | 完成（§17） |
-| P7 | 更新链路（查 Release / 下载 / `SusaUpdater.exe` 交接重启 / 提醒条排队） | 未开工 |
-| P8 | 打包（`windeployqt --webenginewidgets` + 依赖核对） | 未开工 |
+| P7 | 更新链路（查 Release / 下载 / `SusaUpdater.exe` 交接重启 / 提醒条排队） | 未开工（§20 有前置注意点） |
+| P8 | 打包（`windeployqt --webenginewidgets` + 依赖核对） | 完成（§18 / §19） |
 
 ## 5. 契约（`plan.md` §4，实现时不可违背）
 
@@ -221,3 +221,12 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 - **内部标识刻意不改**：CMake target `SusaToolbox`、`build\SusaToolbox.sln`、`SusaToolbox.vcxproj` 只是构建内部名，不产出可见文件；代码根目录仍为 `D:\AI programming\Susa Toolbox`（改目录会让 `build\` 里 CMake 缓存的绝对路径全部失效，得重新 configure，暂不动）。
 - 重打包验收：69 文件 / 240.27 MB；PATH 缩到 `C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\system32\Wbem` 后拷到 `%TEMP%\SUSA-Test` 启动 → 进程名 `SUSA Toolbox`、297.6 MB、侧栏与设置页正常；exe 内含 `0.1.0-alpha.1` 版本串。截图 `fig\p8-alpha1-run.png`。
 - 踩坑记录：点窗口右上角按钮时 x=1163 落在关闭按钮上，进程直接退出（不是崩溃，日志只有启动行）；齿轮按钮在 x≈1085。抓图脚本坐标以 `fig\p8-alpha1-run.png` 为准。
+## 20. 仓库与首个 Release（2026-11-26）
+
+- 仓库：https://github.com/susakar1145/SUSA-Toolbox （public，main 分支，首提交 `a041039`）。
+- Release：https://github.com/susakar1145/SUSA-Toolbox/releases/tag/v0.1.0-alpha.1 ，勾了 pre-release；资产 `SUSA-Toolbox-0.1.0-alpha.1-win64.zip` 115.26 MB（`tar -a -c -f` 压 dist，源目录 240 MB）。
+- 进仓库的文件 40 个（`.gitignore` 排掉 `build/ dist/ release/ *.exe data/ updates/*`），约 1 MB；`docs/preview.png` 供 README 用。
+- 工具链：本机无 winget 直装成功（`--proxy` 参数拼错被拒），改为代理下 `gh_2.106.0_windows_amd64.zip` 解压到 `%LOCALAPPDATA%\Programs\gh\gh.exe`；`gh auth login --web` 设备码授权，账号 susakar1145。git 身份 `susa / 18285168906@163.com`。
+- 联网一律走 `HTTP(S)_PROXY=http://127.0.0.1:12450`（按用户在 m00350 指定）。
+- **P7 前置注意点（重要）**：`shellwindow.cpp:1400` 现在请求的是 `api.github.com/repos/.../releases/latest`，这个接口**只认正式版**，pre-release 一律跳过 —— v0.1.0-alpha.1 已发布也查不到。P7 要改成 `GET /releases?per_page=1`（默认包含 pre-release）或 `GET /releases` 后自己挑，否则「检查更新」永远空。
+- 另一个实测点：走代理时未授权的 GitHub API 会撞出口 IP 的限流（实测 403 `API rate limit exceeded for 103.76.86.11`）。箱子匿名查更新的降级文案要能区分 404（无发布）与 403/429（限流），否则会误报「已是最新」。
