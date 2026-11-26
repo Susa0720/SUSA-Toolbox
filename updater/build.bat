@@ -6,7 +6,7 @@ if errorlevel 1 (
   exit /b 1
 )
 cd /d "%~dp0"
-cl /nologo /std:c++17 /O2 /MT /EHsc /DUNICODE /D_UNICODE updater.cpp /link /SUBSYSTEM:CONSOLE /OUT:SusaUpdater.exe shell32.lib advapi32.lib
+cl /nologo /std:c++17 /O2 /MT /EHsc /DUNICODE /D_UNICODE updater.cpp /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /OUT:SusaUpdater.exe shell32.lib advapi32.lib
 if errorlevel 1 (
   echo [build] compile failed
   exit /b 1

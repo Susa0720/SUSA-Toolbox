@@ -251,3 +251,16 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 **打包脚本**：新增 `pack.ps1`（`.\pack.ps1 -Version 0.1.0-alpha.2`）：清旧 dist → 复制 exe → windeployqt → 手补 VC143 CRT → 翻译裁 en/zh_CN/zh_TW → 带上 `updater\SusaUpdater.exe` → 预置空 `tools\ data\ updates\` → 打平铺 zip 并打印 sha256。本次产物 70 文件 / 240 MB，zip 110.02 MB，`sha256 16c3dcb8…ba7c`。
 
 **发版**：`v0.1.0-alpha.2`（pre-release，资产 `SUSA-Toolbox-0.1.0-alpha.2-win64.zip`，digest 与本地 zip 一致）。发布说明里写明：alpha.1 的包里没有 `SusaUpdater.exe`，那一版无法自动更新，需要手动替换一次。
+## 22. 去掉多余的黑框（2026-11-26）
+
+**现象**：双击 exe 先弹一个命令行黑框，再出窗口。
+
+**原因**：`build\CMakeCache.txt` 里 `SUSA_CONSOLE:BOOL=ON`——那是早先调试 WebEngine 时留下的缓存值，这个开关在 CMakeLists 里是「调试保留控制台」用的，ON 会把目标改成 `/SUBSYSTEM:CONSOLE`，双击必然带一个控制台窗口。源码里并没有 `AllocConsole`。
+
+**修**：configure 时显式 `-DSUSA_CONSOLE=OFF`，重编后子系统回到 2（`/SUBSYSTEM:WINDOWS`）。日常调试仍可用 `-DSUSA_CONSOLE=ON` 单独开一份。
+
+**顺带把更新器也治了**：`updater\build.bat` 原来是 `/SUBSYSTEM:CONSOLE`（虽然入口 `FreeConsole()`，更新时会闪一下黑框）。改成 `/link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup`（入口是 `wmain`，用 `mainCRTStartup` 会 LNK1120），重编后子系统 2，退出码契约不变（缺参数仍退 5，日志照写文件）。
+
+**坑**：老 `build\` 目录里的 cmake 缓存已损坏——`cmake -S . -B build` 一跑就 0xC0000409 崩在选完 SDK 之后（全新 build 目录同一份 CMakeLists 正常）。删掉 `build\` 重新 configure 即恢复。以后遇到 configure 无故崩溃，先怀疑缓存。
+
+**产物**：`dist\SUSA-Toolbox-0.1.0-alpha.3`（70 文件，zip 110.02 MB，`sha256 f06f98b1…b5c1`），干净 PATH 拷机启动正常。
