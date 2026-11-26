@@ -263,4 +263,4 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 
 **坑**：老 `build\` 目录里的 cmake 缓存已损坏——`cmake -S . -B build` 一跑就 0xC0000409 崩在选完 SDK 之后（全新 build 目录同一份 CMakeLists 正常）。删掉 `build\` 重新 configure 即恢复。以后遇到 configure 无故崩溃，先怀疑缓存。
 
-**产物**：`dist\SUSA-Toolbox-0.1.0-alpha.3`（70 文件，zip 110.02 MB，`sha256 f06f98b1…b5c1`），干净 PATH 拷机启动正常。
+**产物**：`dist\SUSA-Toolbox-0.1.0-alpha.3`（70 文件，zip 110.02 MB，`sha256 f06f98b1…b5c1`），干净 PATH 拷机启动正常。已发 `v0.1.0-alpha.3`（pre-release）。已发 `v0.1.0-alpha.3`（pre-release，资产 digest 与本地 zip 一致）。
