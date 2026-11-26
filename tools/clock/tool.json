@@ -1,0 +1,6 @@
+{
+  "id": "clock",
+  "name": "时钟",
+  "entry": "run.bat",
+  "description": "第二个测试工具，用来验证排序与卡片墙。"
+}

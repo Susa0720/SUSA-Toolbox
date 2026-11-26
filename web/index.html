@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<title></title>
+<!-- 首帧即透明：否则 WebEngine 会缓存一帧白底画面，最小化还原后它从留白处露出来 -->
+<style>html,body{background:transparent !important;}</style>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="shell" id="shell">
+
+  <!-- 左栏 -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand" id="brand"><span class="b1">SUSA</span><span class="b2">Toolbox</span></div>
+    <div class="sep"></div>
+    <div class="tool-list" id="toolList"></div>
+    <div class="sep sep-foot"></div>
+    <button class="all-apps" id="btnAllApps" title="全部应用">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="4" width="6.6" height="6.6" rx="1.4"/>
+        <rect x="13.4" y="4" width="6.6" height="6.6" rx="1.4"/>
+        <rect x="4" y="13.4" width="6.6" height="6.6" rx="1.4"/>
+        <rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.4"/>
+      </svg>
+    </button>
+  </aside>
+
+  <!-- 右栏 -->
+  <main class="stage" id="stage">
+
+    <!-- 控件栏：永远钉在右上角，不参与切页 -->
+    <div class="ctl-bar" id="ctlBar">
+      <button class="ctl" id="btnGithub" title="项目主页">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 4.5-1.4 4.5-5 0-1.1-.4-2.1-1.1-2.8.2-.8.2-1.7-.1-2.6 0 0-1.2-.3-3.9 1.3a12.6 12.6 0 0 0-6.8 0C6.3 3.8 5.1 4.1 5.1 4.1c-.3.9-.3 1.8-.1 2.6a4.1 4.1 0 0 0-1.1 2.8c0 3.6 1.7 4.7 4.5 5-.4.5-.5 1.1-.5 2V21"/>
+        </svg>
+      </button>
+      <span class="ctl-sep"></span>
+      <button class="ctl" id="btnTheme" title="日夜模式">
+        <span class="ico-wrap">
+          <svg class="ico sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <circle cx="12" cy="12" r="3.6"/>
+            <path d="M12 3.2v2.2M12 18.6v2.2M3.2 12h2.2M18.6 12h2.2M5.8 5.8l1.6 1.6M16.6 16.6l1.6 1.6M18.2 5.8l-1.6 1.6M7.4 16.6l-1.6 1.6"/>
+          </svg>
+          <svg class="ico moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.4 8.4 0 1 0 20 14.2z"/>
+          </svg>
+        </span>
+      </button>
+      <button class="ctl" id="btnSettings" title="设置">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <!-- 齿轮：外圈 + 八个齿 + 轴心（刻意与日间模式的太阳区分开） -->
+          <circle cx="12" cy="12" r="6.6"/>
+          <circle cx="12" cy="12" r="3.2"/>
+          <path d="M18.6 12L20.6 12M16.67 7.33L18.08 5.92M12 5.4L12 3.4M7.33 7.33L5.92 5.92M5.4 12L3.4 12M7.33 16.67L5.92 18.08M12 18.6L12 20.6M16.67 16.67L18.08 18.08"/>
+        </svg>
+      </button>
+      <button class="ctl" id="btnMin" title="最小化">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <path d="M7 12h10"/>
+        </svg>
+      </button>
+      <button class="ctl" id="btnClose" title="关闭">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+          <path d="M7.6 7.6l8.8 8.8M16.4 7.6l-8.8 8.8"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- 内容区：四个页面叠放 -->
+    <div class="content" id="content">
+
+      <!-- 主页 -->
+      <section class="page" data-page="home">
+        <div class="home-slot"></div>
+        <div class="warn-stack" id="warnStack">
+          <div class="warn-bar" id="warnPending">
+            <span class="warn-txt" id="warnPendTxt"></span>
+            <button class="warn-act" id="warnAct" hidden>全部添加</button>
+            <button class="warn-x" id="warnPendX" title="关闭">
+              <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="warn-bar" id="warnMem">
+            <span class="warn-txt" id="warnMemTxt"></span>
+            <button class="warn-x" id="warnMemX" title="关闭">
+              <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="run-area">
+          <div class="run-empty">没有正在运行的工具呢</div>
+          <div class="run-cards" id="runCards"></div>
+        </div>
+      </section>
+
+      <!-- 工具页（P1 占位） -->
+      <section class="page" data-page="tool">
+        <div class="page-head">
+          <button class="back" data-back title="返回">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.5 6.5L9 12l5.5 5.5"/>
+            </svg>
+          </button>
+          <div class="page-title" id="toolTitle">工具</div>
+        </div>
+        <div class="page-scroll no-pad">
+          <div class="tool-ph" id="toolPh">工具页面占位</div>
+        </div>
+      </section>
+
+      <!-- 设置页（P6 填充） -->
+      <section class="page" data-page="settings">
+        <div class="page-head">
+          <button class="back" data-back title="返回">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.5 6.5L9 12l5.5 5.5"/>
+            </svg>
+          </button>
+          <div class="page-title">设置</div>
+        </div>
+        <div class="page-scroll settings-body">
+          <div class="group">
+            <div class="group-title">通用</div>
+            <div class="group-body">
+              <div class="srow">
+                <div class="s-label">关闭时若有工具在运行，先确认</div>
+                <button class="tgl" data-key="closeConfirm" role="switch" aria-checked="false"><i></i></button>
+              </div>
+              <div class="srow">
+                <div class="s-label">切走后降低后台工具资源占用</div>
+                <button class="tgl" data-key="bgThrottle" role="switch" aria-checked="false"><i></i></button>
+              </div>
+              <div class="srow">
+                <div class="s-label">主题</div>
+                <select class="sel" data-key="theme">
+                  <option value="system">跟随系统</option>
+                  <option value="dark">夜间</option>
+                  <option value="light">日间</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">网络</div>
+            <div class="group-body">
+              <div class="srow">
+                <div class="s-label">代理类型</div>
+                <select class="sel" data-key="proxyType">
+                  <option value="none">不使用</option>
+                  <option value="http">HTTP</option>
+                  <option value="socks5">SOCKS5</option>
+                </select>
+              </div>
+              <div class="srow">
+                <div class="s-label">代理地址</div>
+                <input class="inp" id="setProxyAddr" data-key="proxyAddr" placeholder="127.0.0.1:8080" spellcheck="false">
+              </div>
+              <div class="srow">
+                <div class="s-val" id="setProxyResult">未测试</div>
+                <button class="act" id="btnTestProxy">测试连接</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">更新</div>
+            <div class="group-body">
+              <div class="srow">
+                <div class="s-label">启动时检查更新</div>
+                <button class="tgl" data-key="checkOnStart" role="switch" aria-checked="false"><i></i></button>
+              </div>
+              <div class="srow">
+                <div class="s-label">自动下载更新包</div>
+                <button class="tgl" data-key="autoDownload" role="switch" aria-checked="false"><i></i></button>
+              </div>
+              <div class="srow">
+                <div class="s-label">自动安装<span class="q" data-tip="将在空闲时（无工具运行）自动更新工具箱并重启"></span></div>
+                <button class="tgl" data-key="autoInstall" role="switch" aria-checked="false"><i></i></button>
+              </div>
+              <div class="srow">
+                <div class="s-label">更新源</div>
+                <select class="sel" id="setUpdateSource">
+                  <option value="github">GitHub</option>
+                  <option value="mirror" disabled>Mirror酱</option>
+                </select>
+              </div>
+              <div class="srow">
+                <div class="s-label">GitHub Token<span class="q" data-tip="用于软件更新，填写自己的 GitHub Token 后使用独立配额，建议使用只读 Token，无需授予其他权限。"></span></div>
+                <div class="s-inline">
+                  <input class="inp" id="setGhToken" data-key="ghToken" type="password" spellcheck="false" autocomplete="off">
+                  <button class="icn" id="btnTokenEye" aria-label="显示或隐藏"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3.2c-3 0-5.6 1.8-6.8 4.8 1.2 3 3.8 4.8 6.8 4.8s5.6-1.8 6.8-4.8C13.6 5 11 3.2 8 3.2Zm0 8a3.2 3.2 0 1 1 0-6.4 3.2 3.2 0 0 1 0 6.4Zm0-1.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z" fill="currentColor"/></svg></button>
+                  <button class="icn" id="btnTokenCopy" aria-label="复制"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 2h6a2 2 0 0 1 2 2v6h-1.6V4A.4.4 0 0 0 12 3.6H6V2Zm-2 3h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm0 1.6a.4.4 0 0 0-.4.4v7c0 .2.2.4.4.4h6a.4.4 0 0 0 .4-.4V7a.4.4 0 0 0-.4-.4H4Z" fill="currentColor"/></svg></button>
+                  <a class="lnk" id="lnkGenToken" href="https://github.com/settings/tokens/new?description=SUSA%20Toolbox%20Update">生成 Token</a>
+                  <div class="s-val" id="setTokenState"></div>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-label">上次检查</div>
+                <div class="s-val" id="setLastCheck">从未</div>
+              </div>
+              <div class="srow noline">
+                <div class="s-label">Version</div>
+                <div class="s-val" id="setVersion">0.1.0</div>
+              </div>
+              <div class="srow noline">
+                <div class="s-label">检查最新版本</div>
+                <button class="act" id="btnCheckUpdate">检查更新</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">数据</div>
+            <div class="group-body">
+              <div class="srow">
+                <div class="s-label">打开目录</div>
+                <div class="seg">
+                  <button data-dir="data">数据</button>
+                  <button data-dir="tools">工具</button>
+                  <button data-dir="trash">回收</button>
+                  <button data-dir="logs">日志</button>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-label">日志级别</div>
+                <select class="sel" data-key="logLevel">
+                  <option value="off">关</option>
+                  <option value="normal">普通</option>
+                  <option value="detailed">详细</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title">关于</div>
+            <div class="group-body">
+              <div class="srow">
+                <div class="s-label">github</div>
+                <a class="lnk s-val" id="lnkHomePage" href="https://github.com/susakar1145/Susa-Toolbox">github.com/susakar1145/Susa-Toolbox</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-foot">
+            <button class="act danger" id="btnResetSettings">恢复默认设置</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 全部应用页 -->
+      <section class="page" data-page="allapps">
+        <div class="page-head">
+          <button class="back" data-back title="返回">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.5 6.5L9 12l5.5 5.5"/>
+            </svg>
+          </button>
+          <div class="page-title">全部应用</div>
+        </div>
+        <div class="page-scroll allapps-body">
+          <div class="grid-empty" id="gridEmpty">还没有工具，点 ＋ 导入一个文件夹</div>
+          <div class="grid" id="appGrid"></div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<!-- 近乎看不见的整窗垫层：让 WebEngine 每次合成都覆盖整个窗口，
+     否则透明留白处会留下上一帧（最小化还原后左上角的白色残条）。 -->
+
+<!-- 弹窗（§8：网页自绘模态，不用系统 MessageBox） -->
+<div class="modal" id="modal" hidden>
+  <div class="scrim" id="scrim"></div>
+  <div class="dlg" id="dlg" role="dialog" aria-modal="true">
+    <div class="dlg-title" id="dlgTitle"></div>
+    <div class="dlg-sub" id="dlgSub" hidden></div>
+    <div class="bar" id="dlgBar" hidden><i></i></div>
+    <div class="dlg-btns" id="dlgBtns"></div>
+  </div>
+</div>
+
+<!-- 浮层：卡片 ⋯ 菜单 / 色板 / 导入卡菜单共用这一个 -->
+<div class="pop" id="pop" hidden></div>
+
+<!-- 拖放拒绝等一次性提示 -->
+<div class="toast" id="toast" hidden></div>
+
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="shell.js"></script>
+</body>
+</html>

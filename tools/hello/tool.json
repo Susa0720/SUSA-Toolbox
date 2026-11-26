@@ -1,0 +1,7 @@
+{
+  "id": "hello",
+  "name": "打招呼",
+  "entry": "run.bat",
+  "version": "1.0.0",
+  "description": "测试工具：启动后打印一行 PORT 并开一个最小页面。"
+}

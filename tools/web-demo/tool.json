@@ -1,0 +1,6 @@
+{
+  "id": "web-demo",
+  "name": "网页示例",
+  "description": "P3 验收用的临时工具：绑随机端口、打印 PORT=、返回一张自带主题的小页面。",
+  "entry": "run.bat"
+}

@@ -1,0 +1,23 @@
+# 构建产物
+build/
+dist/
+release/
+*.exe
+*.pdb
+*.obj
+*.ilk
+
+# 运行期生成
+data/
+updates/*
+!updates/.gitkeep
+
+# 文档备份
+*.bak
+*.bak*
+_*.md
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store
