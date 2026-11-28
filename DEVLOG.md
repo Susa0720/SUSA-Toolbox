@@ -278,3 +278,21 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 **顺序坑**：`server.listen` 必须发生在 `w.show()` 之前，否则第二个进程能在窗口出现前连进来，表现为窗口闪两下。
 
 **实测**（2026-11-28）：同路径启动第二个 → 进程数保持 1，最小化的窗口被还原到前台，日志有 `single instance: activate existing`；把 exe 复制到 `%TEMP%\SUSA-other\` 再启动 → 两个进程并存（期望行为）。
+## 24. 版本号收敛：alpha.1 定稿（2026-11-28）
+
+**起因**：用户认为 alpha 版本号连着补到 alpha.3 太碎，要求把当前状态算作 alpha.1，线上也统一。
+
+**本地**：`src\main.cpp:45` 与 `src\toollist.cpp:99` 改回 `0.1.0-alpha.1`，重编 + `pack.ps1 -Version 0.1.0-alpha.1`（70 文件，zip 115,366,003 B，sha256 `19d8f45558d2576dc06fe95ec4a61a7bfc12fa51a885f77bd5943df6b25ff577`）；删掉 `dist\` 里的 alpha.2 / alpha.3 目录与 zip。
+
+**线上**：
+
+1. 删 release `v0.1.0-alpha.2`、`v0.1.0-alpha.3`（`--cleanup-tag` 连 tag 一起删），仓库只剩一条 release。
+2. 本地 tag `v0.1.0-alpha.1` 重建指向 `1b59e57`（含单实例 + 版本回退的提交），`git push origin refs/tags/v0.1.0-alpha.1 --force`。
+3. 新包 `gh release upload v0.1.0-alpha.1 --clobber`，digest 与本地 sha256 一致。
+4. `gh release edit` 改标题、写发布说明、保持 pre-release。
+
+**验证**：`GET /releases?per_page=5` 只返回 1 条（`v0.1.0-alpha.1`、`prerelease=true`、资产 digest 对上）；dev exe 启动后日志 `update check: {..., "current":"0.1.0-alpha.1", "hasUpdate":false, "latest":"0.1.0-alpha.1"}`，notes 正常回传（「更新日志」通路随之可用）。
+
+**说明**：`git tag -d` 报 `tag not found` 是本机从未建过同名本地 tag（远端才有），不影响后续 `tag v0.1.0-alpha.1 1b59e57` + 强推。
+
+**写文档的坑**：PowerShell 双引号字符串里反引号是转义符——`` `t `` 变水平制表、`` `b `` 变退格，中文文档里的命令示例会被悄悄写坏（NUL、TAB、BS 混进 Markdown）。含反引号的文本一律用单引号 here-string `@' ... '@` 或 `-replace` 后再落盘。
