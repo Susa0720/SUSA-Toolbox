@@ -296,3 +296,11 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 **说明**：`git tag -d` 报 `tag not found` 是本机从未建过同名本地 tag（远端才有），不影响后续 `tag v0.1.0-alpha.1 1b59e57` + 强推。
 
 **写文档的坑**：PowerShell 双引号字符串里反引号是转义符——`` `t `` 变水平制表、`` `b `` 变退格，中文文档里的命令示例会被悄悄写坏（NUL、TAB、BS 混进 Markdown）。含反引号的文本一律用单引号 here-string `@' ... '@` 或 `-replace` 后再落盘。
+## 25. 发版规则（2026-11-28）
+
+小修补做完**不自行发版**。改完代码、打完包、验完，就停下来问用户两件事：
+
+1. **用哪种方式上传**：新建 release／覆盖现有 Release 的资产（`--clobber`）／移动 tag 指向到新提交；
+2. **用哪个版本号**。
+
+按答复执行，不自作主张定档位。
