@@ -19,7 +19,7 @@
   var mem = {};            // id -> bytes（P4，C++ 每 2s 推一次，仅主页可见时）
   var UPDATE = null;       // P7：最近一次检查到的新版本 {tag,url,notes,assetUrl,assetSize,assetSha,ready,auto}
   var updOff = false;      // 本次会话里点 × 关掉了更新条
-  var REPO_RELEASES = 'https://github.com/susakar1145/SUSA-Toolbox/releases';
+  var REPO_RELEASES = 'https://github.com/Susa0720/SUSA-Toolbox/releases';
   var warnOff = false;     // 本次开机已手动关掉内存提醒条
   var PENDING = [];        // 扫描发现、还没纳入顺序的工具（§7.1 通道①）
   var pendingOff = false;  // 本次运行已忽略新工具提醒（不落盘）
@@ -1554,7 +1554,7 @@
     document.getElementById('btnMin').addEventListener('click', function () { if (shell) shell.minimizeWindow(); });
     document.getElementById('btnClose').addEventListener('click', function () { if (shell) shell.closeWindow(); });
     document.getElementById('btnGithub').addEventListener('click', function () {
-      if (shell) shell.openUrl('https://github.com/susakar1145');
+      if (shell) shell.openUrl('https://github.com/Susa0720');
     });
 
     Array.prototype.forEach.call(document.querySelectorAll('[data-back]'), function (b) {

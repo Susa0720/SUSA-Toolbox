@@ -1478,7 +1478,7 @@ QString ShellBridge::checkUpdate()
     QNetworkAccessManager nam;
     nam.setProxy(proxyFromSettings(s));   // 系统代理开关关着，必须按设置自己接，否则 github.com 直连超时
     QNetworkRequest req(QUrl(QStringLiteral(
-        "https://api.github.com/repos/susakar1145/SUSA-Toolbox/releases?per_page=5")));
+        "https://api.github.com/repos/Susa0720/SUSA-Toolbox/releases?per_page=5")));
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("SUSA Toolbox"));
     req.setRawHeader("Accept", "application/vnd.github+json");
     if (!token.isEmpty())

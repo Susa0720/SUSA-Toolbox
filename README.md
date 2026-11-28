@@ -18,11 +18,11 @@
 
 ## 当前状态
 
-`0.1.0-alpha.1` —— 雏形版本（SemVer 预发布）。P1–P6 与打包已完成，**自更新链路尚未接**，更新需手动下载新包替换。
+`0.1.0-alpha.1` —— 雏形版本（SemVer 预发布）。外壳、设置页、打包、自更新（提醒条 → 下载 → 校验 → 交接重启）均已跑通。
 
 ## 自己编译
 
-需要 Qt 6.8.3 (msvc2022_64) 与 VS 2022 Build Tools。完整命令见 [`DEVLOG.md`](DEVLOG.md) §3，要点：
+需要 Qt 6.8.3 (msvc2022_64) 与 VS 2022 Build Tools，要点：
 
 ```powershell
 E:\CMake\bin\cmake.exe -S . -B build -G "Visual Studio 17 2022" -A x64 `
@@ -39,4 +39,4 @@ E:\CMake\bin\cmake.exe -S . -B build -G "Visual Studio 17 2022" -A x64 `
 
 ## 许可
 
-暂未选定许可证，仓库内容保留所有权利。
+[MIT](LICENSE) © 2026 Susa0720
