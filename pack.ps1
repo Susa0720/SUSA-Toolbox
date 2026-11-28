@@ -1,4 +1,4 @@
-# 打 Windows 包：dist\<版本>\ + 平铺 zip（发 Release 用同一份 zip）
+﻿# 打 Windows 包：dist\<版本>\ + 平铺 zip（发 Release 用同一份 zip）
 #   .\pack.ps1 -Version 0.1.0-alpha.2
 param(
   [Parameter(Mandatory = $true)][string]$Version
