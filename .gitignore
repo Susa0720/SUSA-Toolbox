@@ -21,3 +21,8 @@ _*.md
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# 内部文档（本地保留，不入公开仓库）
+DEVLOG.md
+设计决议.md
+AGENTS.md
