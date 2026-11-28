@@ -8,7 +8,7 @@ $root = $PSScriptRoot
 $exe = Join-Path $root 'SUSA Toolbox.exe'
 if (-not (Test-Path $exe)) { throw "先编译：$exe 不存在" }
 
-$dist = Join-Path $root "dist\SUSA-Toolbox-$Version"
+$dist = Join-Path $root "dist\SUSA-Toolbox-$Version-win64"
 Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $dist -Force | Out-Null
 Copy-Item $exe $dist
@@ -50,9 +50,10 @@ Copy-Item (Join-Path $root 'updater\SusaUpdater.exe') $dist -Force
 # 启动会自建 tools\ data\，updates\ 归更新用；预置空目录省得首次启动报错
 foreach ($d in 'tools','data','updates') { New-Item -ItemType Directory (Join-Path $dist $d) -Force | Out-Null }
 
+# 包内带一层顶层目录（与 zip 同名），避免用户「解压到当前文件夹」时几十个文件散落一地
 $zip = Join-Path $root "dist\SUSA-Toolbox-$Version-win64.zip"
 Remove-Item $zip -Force -ErrorAction SilentlyContinue
-& tar -a -cf $zip -C $dist .
+& tar -a -cf $zip -C (Split-Path $dist -Parent) (Split-Path $dist -Leaf)
 
 $files = (Get-ChildItem $dist -Recurse -File).Count
 $mb = [math]::Round((Get-Item $zip).Length / 1MB, 2)

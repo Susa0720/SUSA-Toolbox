@@ -1,4 +1,4 @@
-// SUSA Toolbox standalone updater.
+﻿// SUSA Toolbox standalone updater.
 // Pure Win32 + C++17, no Qt, static CRT (/MT).
 // Contract:
 //   SusaUpdater.exe --root <dir> --package <zip> --tag <ver> --wait-pid <pid> [--relaunch <exe>]
@@ -242,16 +242,34 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     // ---- 4. verify package tree
-    std::vector<std::wstring> files;
-    EnumFiles(stage, L"", files);
-    LogF(L"extracted %zu file(s)", files.size());
-    std::wstring mainExe = Join(stage, L"SUSA Toolbox.exe");
-    if (!Exists(mainExe)) {
-        LogF(L"extract verify failed: missing 'SUSA Toolbox.exe' in package");
-        DeleteTree(stage);
-        LogF(L"exit code 3");
-        return 3;
+    // 包结构兼容两种：平铺（根就是 exe）与带一层顶层目录（SUSA-Toolbox-<版本>\）
+    std::wstring src = stage;
+    if (!Exists(Join(src, L"SUSA Toolbox.exe"))) {
+        std::wstring found;
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = ::FindFirstFileW((stage + L"\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) continue;
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+                std::wstring cand = Join(stage, fd.cFileName);
+                if (Exists(Join(cand, L"SUSA Toolbox.exe"))) { found = cand; break; }
+            } while (::FindNextFileW(h, &fd));
+            ::FindClose(h);
+        }
+        if (found.empty()) {
+            LogF(L"extract verify failed: missing 'SUSA Toolbox.exe' in package");
+            DeleteTree(stage);
+            LogF(L"exit code 3");
+            return 3;
+        }
+        src = found;
+        LogF(L"package root: %s", src.c_str());
     }
+
+    std::vector<std::wstring> files;
+    EnumFiles(src, L"", files);
+    LogF(L"extracted %zu file(s)", files.size());
 
     // ---- 5. backup every file that will be overwritten
     std::wstring backup = Join(updDir, std::wstring(L"backup-") + ts);
@@ -283,7 +301,7 @@ int wmain(int argc, wchar_t** argv) {
             LogF(L"skip running updater itself: %s", rel.c_str());
             continue;
         }
-        if (!CopyOne(Join(stage, rel), dst)) {
+        if (!CopyOne(Join(src, rel), dst)) {
             failedRel = rel;
             LogF(L"copy failed: %s -> %s err=%lu", rel.c_str(), dst.c_str(), ::GetLastError());
             break;
