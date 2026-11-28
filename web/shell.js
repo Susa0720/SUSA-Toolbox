@@ -528,7 +528,7 @@
       var showP = PENDING.length > 0 && !pendingOff;
       pBar.classList.toggle('on', showP);
       if (pAct) pAct.hidden = !showP;
-      if (showP) pTxt.textContent = '发现 ' + PENDING.length + ' 个新工具';
+      if (showP) pTxt.textContent = pendingText();
     }
 
     var mBar = document.getElementById('warnMem');
@@ -1408,6 +1408,14 @@
     });
   }
 
+  // 「发现 2 个新工具：时钟、网页示例」——名字太多就截断，整条用省略号
+  function pendingText() {
+    var names = PENDING.map(function (p) { return p.name || p.id; });
+    var body = names.join('、');
+    if (body.length > 40) body = body.slice(0, 40) + '…';
+    return '发现 ' + PENDING.length + ' 个新工具：' + body;
+  }
+
   function adoptPending() {
     if (!PENDING.length) return;
     var ids = PENDING.map(function (p) { return p.id; });
@@ -1740,7 +1748,7 @@
     document.getElementById('warnPendX').addEventListener('click', function (e) {
       e.stopPropagation();
       pendingOff = true;                       // 本次运行不再提醒新工具（不落盘）
-      renderWarn();
+      adoptPending();                          // 顺带写进 order，免得下次开机又提醒一遍
     });
 
     document.getElementById('warnMemX').addEventListener('click', function (e) {
@@ -1751,7 +1759,9 @@
 
     document.getElementById('warnAct').addEventListener('click', function (e) {
       e.stopPropagation();
-      adoptPending();
+      pendingOff = true;
+      adoptPending();                          // 工具本来就已在列表里，这里只把它写进 order
+      toggleOverlay('allapps');                // 「查看」= 去全部应用看这些新卡
     });
 
     // 拖窗口：按钮/列表/控件以外的地方按下即拖
