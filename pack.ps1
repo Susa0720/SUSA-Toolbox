@@ -1,4 +1,4 @@
-﻿# 打 Windows 包：dist\<版本>\ + 平铺 zip（发 Release 用同一份 zip）
+# 打 Windows 包：dist\<版本>\ + 平铺 zip（发 Release 用同一份 zip）
 #   .\pack.ps1 -Version 0.1.0-alpha.2
 param(
   [Parameter(Mandatory = $true)][string]$Version
@@ -13,6 +13,15 @@ Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $dist -Force | Out-Null
 Copy-Item $exe $dist
 Copy-Item (Join-Path $root 'LICENSE') $dist -Force
+
+# 包里也放一份 README（与仓库同一份，图片走相对路径 docs\，所以图一起带）
+Copy-Item (Join-Path $root 'README.md') $dist -Force
+$docSrc = Join-Path $root 'docs'
+if (Test-Path $docSrc) {
+  $docDst = Join-Path $dist 'docs'
+  New-Item -ItemType Directory $docDst -Force | Out-Null
+  Get-ChildItem $docSrc -Filter *.png | Copy-Item -Destination $docDst -Force
+}
 
 # windeployqt：会把 qtposition_nmea 的缺 DLL 警告打到 stderr 并以 1 退出，只看产物
 $old = $ErrorActionPreference
