@@ -264,3 +264,17 @@ E:\CMake\bin\cmake.exe -S "D:\AI programming\Susa Toolbox" -B "D:\AI programming
 **坑**：老 `build\` 目录里的 cmake 缓存已损坏——`cmake -S . -B build` 一跑就 0xC0000409 崩在选完 SDK 之后（全新 build 目录同一份 CMakeLists 正常）。删掉 `build\` 重新 configure 即恢复。以后遇到 configure 无故崩溃，先怀疑缓存。
 
 **产物**：`dist\SUSA-Toolbox-0.1.0-alpha.3`（70 文件，zip 110.02 MB，`sha256 f06f98b1…b5c1`），干净 PATH 拷机启动正常。已发 `v0.1.0-alpha.3`（pre-release）。已发 `v0.1.0-alpha.3`（pre-release，资产 digest 与本地 zip 一致）。
+## 23. 单实例限制（2026-11-28）
+
+**需求**：同时只允许开一个箱子；但开发版（代码根）与安装版（`dist\`）互不排挤，第二次启动静默把已有窗口叫到前台，不弹提示。
+
+**做法**（全部落在 `src\main.cpp`，约 40 行，无新依赖，CMake 已链 `Qt6::Network`）：
+
+1. 管道名 = `"SUSA-Toolbox-" + sha1(applicationFilePath).left(12)`。用 exe 绝对路径做哈希，所以同一份 exe 无论从哪启动都互斥，不同目录的 dev / dist 各占一条管道。
+2. 先 `QLocalSocket::connectToServer(name)` 试连，`waitForConnected(300)` 成功 → 写 `activate\n` 后 `return 0`，静默退出。
+3. 连不上就 `QLocalServer::listen(name)`；失败说明上个实例崩溃留了死管道 → `QLocalServer::removeServer` 后重试一次，仍失败才放弃启动。
+4. `newConnection` 回调里：`isMinimized` 就先清 `WindowMinimized`，再 `show/raise/activateWindow`，并写日志 `single instance: activate existing`。
+
+**顺序坑**：`server.listen` 必须发生在 `w.show()` 之前，否则第二个进程能在窗口出现前连进来，表现为窗口闪两下。
+
+**实测**（2026-11-28）：同路径启动第二个 → 进程数保持 1，最小化的窗口被还原到前台，日志有 `single instance: activate existing`；把 exe 复制到 `%TEMP%\SUSA-other\` 再启动 → 两个进程并存（期望行为）。
