@@ -17,6 +17,7 @@ qt_add_executable(SusaToolbox
     src/toollist.cpp
     src/toolprocess.h
     src/toolprocess.cpp
+    res/app.rc
 )
 
 # 外壳网页全部打进 qrc：qrc:/web/index.html
@@ -30,6 +31,13 @@ qt_add_resources(SusaToolbox "shell_web"
         web/fault/fault-01.png
         web/fault/fault-02.png
         web/fault/fault-03.png
+)
+
+# 窗口/任务栏图标（exe 资源里的 ICO 给系统用，这张 PNG 给 Qt 用）
+qt_add_resources(SusaToolbox "app_icon"
+    PREFIX "/"
+    FILES
+        res/app.png
 )
 
 target_link_libraries(SusaToolbox PRIVATE
