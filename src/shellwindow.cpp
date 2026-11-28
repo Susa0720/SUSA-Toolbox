@@ -45,6 +45,7 @@
 
 #ifdef Q_OS_WIN
 #include <dwmapi.h>
+#include <shlobj.h>
 #include <windows.h>
 #endif
 #include <QVBoxLayout>
@@ -56,6 +57,71 @@
 #ifdef Q_OS_WIN
 #  include <windows.h>
 #endif
+
+// ---------- 桌面快捷方式（首次解压运行后自动生成） ----------
+// 只做两件事：拿真实桌面目录、用 IShellLink 写 .lnk。
+// 不用 %USERPROFILE%\Desktop，OneDrive 重定向过的机器上那是错的。
+
+#ifdef Q_OS_WIN
+static QString desktopDirectory()
+{
+    PWSTR raw = nullptr;
+    QString dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &raw))) {
+        dir = QString::fromWCharArray(raw);
+        CoTaskMemFree(raw);
+    }
+    return dir;
+}
+
+// 读 .lnk 指向的 exe 路径；读不到返回空
+static QString shortcutTarget(const QString &lnkPath)
+{
+    IShellLinkW *link = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, reinterpret_cast<void **>(&link))))
+        return QString();
+
+    QString target;
+    IPersistFile *file = nullptr;
+    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file)))) {
+        if (SUCCEEDED(file->Load(reinterpret_cast<LPCOLESTR>(QDir::toNativeSeparators(lnkPath).utf16()),
+                                 STGM_READ))) {
+            wchar_t buf[MAX_PATH] = {};
+            if (SUCCEEDED(link->GetPath(buf, MAX_PATH, nullptr, SLGP_UNCPRIORITY)))
+                target = QString::fromWCharArray(buf);
+        }
+        file->Release();
+    }
+    link->Release();
+    return target;
+}
+
+static bool writeShortcut(const QString &lnkPath, const QString &exe)
+{
+    IShellLinkW *link = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, reinterpret_cast<void **>(&link))))
+        return false;
+
+    const QString native = QDir::toNativeSeparators(exe);
+    link->SetPath(reinterpret_cast<LPCWSTR>(native.utf16()));
+    link->SetWorkingDirectory(
+        reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(QFileInfo(exe).absolutePath()).utf16()));
+    link->SetIconLocation(reinterpret_cast<LPCWSTR>(native.utf16()), 0);
+    link->SetDescription(L"SUSA Toolbox");
+
+    bool ok = false;
+    IPersistFile *file = nullptr;
+    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&file)))) {
+        ok = SUCCEEDED(file->Save(
+            reinterpret_cast<LPCOLESTR>(QDir::toNativeSeparators(lnkPath).utf16()), TRUE));
+        file->Release();
+    }
+    link->Release();
+    return ok;
+}
+#endif // Q_OS_WIN
 
 // ---------- DropView：本地文件拖放的接收端（§7.1 通道③） ----------
 // WebEngine 内部还有一层渲染子 widget，拖放事件可能先落到它头上；
@@ -337,6 +403,48 @@ ShellWindow::ShellWindow(QWidget *parent)
     });
 
     applyToastStyle();
+
+    // 首次解压运行：桌面放一个快捷方式（D-SHORTCUT）
+    ensureDesktopShortcut();
+}
+
+// 首次运行在桌面放一个快捷方式。规则：
+//   没建过（shortcutDone=false）→ 建；桌面已有且指向本 exe → 只打标记，不重写；
+//   建过之后用户自己删了 → 不复活；快捷方式指向别的 exe（安装目录搬了）→ 重写。
+void ShellWindow::ensureDesktopShortcut()
+{
+#ifdef Q_OS_WIN
+    const QString exe = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    const QString dir = desktopDirectory();
+    if (exe.isEmpty() || dir.isEmpty())
+        return;
+
+    const QString lnk = QDir(dir).filePath(QStringLiteral("SUSA Toolbox.lnk"));
+    const bool done = m_lib->settings().value(QStringLiteral("shortcutDone")).toBool();
+    const bool exists = QFile::exists(lnk);
+
+    if (exists) {
+        const QString target = shortcutTarget(lnk);
+        const bool self = !target.isEmpty()
+            && QFileInfo(target).canonicalFilePath().compare(exe, Qt::CaseInsensitive) == 0;
+        if (self) {                       // 已经是我们的：只补标记
+            if (!done)
+                m_lib->setSetting(QStringLiteral("shortcutDone"), true);
+            return;
+        }
+        if (done)                         // 用户自己改指别处了，不动它
+            return;
+    } else if (done) {
+        return;                           // 用户删过：不复活
+    }
+
+    if (writeShortcut(lnk, exe)) {
+        m_lib->setSetting(QStringLiteral("shortcutDone"), true);
+        writeLog(QStringLiteral("normal"), QStringLiteral("desktop shortcut: created %1").arg(lnk));
+    } else {
+        writeLog(QStringLiteral("normal"), QStringLiteral("desktop shortcut: failed %1").arg(lnk));
+    }
+#endif
 }
 
 // 顶部小提示：文字自适应宽度，水平居中于右窗口（242 ~ 1186），纵向落在控件栏下方。

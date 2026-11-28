@@ -81,6 +81,7 @@ QJsonObject defaultSettings()
     o.insert(QStringLiteral("ghToken"), QString());                // 只读 Token，可留空
     o.insert(QStringLiteral("lastCheck"), QString());              // "yyyy-MM-dd HH:mm"，空＝从未
     o.insert(QStringLiteral("ignoredVersion"), QString());         // 用户点 × 忽略掉的版本号
+    o.insert(QStringLiteral("shortcutDone"), false);             // 桌面快捷方式是否已生成过
     return o;
 }
 

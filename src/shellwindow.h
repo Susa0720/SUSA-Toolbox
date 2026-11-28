@@ -132,6 +132,7 @@ private:
     void removeToolNow(const QString &id);   // 进程已退：目录移进 data\trash
     void applyThemeToViews();
     void applyToastStyle();                  // 顶部小提示：按主题刷 QSS
+    void ensureDesktopShortcut();            // 首次运行：桌面生成快捷方式
     void applyChrome();                      // 把面板色 + 圆角注入每个工具页
     void applyPageChrome(QWebEngineView *v); // 单个工具页：html 透明 + body 面板色圆角
     void fadeInView(QWebEngineView *v);      // 让工具页自己 400ms 淡入（不产生任何窗口）

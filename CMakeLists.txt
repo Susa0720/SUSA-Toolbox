@@ -47,6 +47,9 @@ target_link_libraries(SusaToolbox PRIVATE
     Qt6::QuickWidgets
     Qt6::Network
     dwmapi
+    shell32     # 桌面快捷方式：SHGetKnownFolderPath / IShellLink
+    ole32       # IShellLink / IPersistFile 走 COM
+    uuid
 )
 
 set_target_properties(SusaToolbox PROPERTIES
