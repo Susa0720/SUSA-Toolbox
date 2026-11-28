@@ -12,6 +12,7 @@ $dist = Join-Path $root "dist\SUSA-Toolbox-$Version"
 Remove-Item $dist -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $dist -Force | Out-Null
 Copy-Item $exe $dist
+Copy-Item (Join-Path $root 'LICENSE') $dist -Force
 
 # windeployqt：会把 qtposition_nmea 的缺 DLL 警告打到 stderr 并以 1 退出，只看产物
 $old = $ErrorActionPreference
