@@ -28,6 +28,7 @@ qt_add_resources(SusaToolbox "shell_web"
         web/index.html
         web/style.css
         web/shell.js
+        web/tool-default.png
         web/fault/fault-01.png
         web/fault/fault-02.png
         web/fault/fault-03.png

@@ -13,7 +13,7 @@
   ];
 
   var TOOLS = [];          // 来自 shell.toolsJson()：{id,dir,name,desc,valid,error,color}
-  var state = { base: 'home', overlay: null, toolId: null, first: true };
+  var state = { base: 'home', overlay: null, toolId: null, first: true, returnTo: null };
   var states = {};         // id -> 'ghost' | 'start' | 'run' | 'err'（P3 由真实进程推来）
   var closing = {};        // id -> true：已点关闭，等进程真正退出（退出链最长约 3s）
   var mem = {};            // id -> bytes（P4，C++ 每 2s 推一次，仅主页可见时）
@@ -222,7 +222,8 @@
       b.className = 'tool' + (t.valid === false ? ' invalid' : '');
       b.dataset.id = t.id;
       b.dataset.lamp = lampOf(t);
-      b.innerHTML = '<span class="lamp"></span><span class="t-name"></span>';
+      b.innerHTML = '<span class="lamp"></span><img class="t-ico" alt=""><span class="t-name"></span>';
+      b.querySelector('.t-ico').src = t.icon || 'tool-default.png';
       b.querySelector('.t-name').textContent = t.name || t.id || '未命名';
       paint(b, t);
       b.addEventListener('click', function () {
@@ -272,7 +273,8 @@
       b.className = 'card' + (t.valid === false ? ' invalid' : '');
       b.dataset.id = t.id;
       b.dataset.lamp = lampOf(t);
-      b.innerHTML = '<div class="c-name"></div><div class="c-desc"></div><div class="c-dot"></div>';
+      b.innerHTML = '<div class="c-bg"></div><div class="c-name"></div><div class="c-desc"></div><div class="c-dot"></div>';
+      b.querySelector('.c-bg').style.backgroundImage = 'url("' + (t.icon || 'tool-default.png') + '")';
       b.querySelector('.c-name').textContent = t.name || t.id || '未命名';
       b.querySelector('.c-desc').textContent = (t.valid === false)
         ? '无法加载：' + (t.error || '未知原因')
@@ -304,6 +306,7 @@
     imp.innerHTML = '<div><div class="plus">＋</div><div class="hint">导入工具</div></div>';
     imp.addEventListener('click', function () { openImportMenu(imp); });
     grid.appendChild(imp);
+    bindGridSort();
 
     // 老卡：反向位移再放开，滑到新格；新卡（旧表里没有）：淡入。
     // 必须先摆好位移、下一帧再放开——同一帧里改两次浏览器会合并，过渡不触发。
@@ -339,11 +342,13 @@
     var c = document.createElement('button');
     c.className = 'run-card rc-in';
     c.dataset.id = id;
-    c.innerHTML = '<div class="r-name"></div><div class="r-mem"></div>'
+    c.innerHTML = '<div class="r-bg"></div><div class="r-name"></div><div class="r-mem"></div>'
       + '<div class="r-dot"></div><div class="r-close" title="关闭">'
       + '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor"'
       + ' stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></div>';
     c.querySelector('.r-name').textContent = t.name;
+    c.querySelector('.r-bg').style.backgroundImage =
+      'url("' + (t.icon || 'tool-default.png') + '")';
     paint(c, t);
     c.addEventListener('click', function () { openTool(id); });
     c.querySelector('.r-close').addEventListener('click', function (e) {
@@ -662,7 +667,9 @@
 
     var ghost = document.createElement('div');
     ghost.className = 'tool-ghost';
-    ghost.innerHTML = '<span class="lamp"></span><span class="t-name"></span>';
+    ghost.innerHTML = '<span class="lamp"></span><img class="t-ico" alt=""><span class="t-name"></span>';
+    var gi = btn.querySelector('.t-ico');
+    ghost.querySelector('.t-ico').src = gi ? gi.src : 'tool-default.png';
     ghost.querySelector('.t-name').textContent = btn.querySelector('.t-name').textContent;
     // 幽灵也要跟原件一个样：颜色、明暗档、状态灯，缺一样就会在拖起来那一下就"脱色"
     var gt = toolById(btn.dataset.id);
@@ -725,17 +732,180 @@
     var moved = ids.splice(d.from, 1)[0];
     ids.splice(d.to, 0, moved);
 
-    // 本地立即重排，再落盘（C++ 重扫后会推回权威清单）
-    if (d.to !== d.from) {
-      TOOLS.sort(function (a, b) {
-        var ia = ids.indexOf(a.id), ib = ids.indexOf(b.id);
-        return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
-      });
-      clickBlockedUntil = Date.now() + 200;
-      if (shell && typeof shell.saveOrder === 'function') shell.saveOrder(JSON.stringify(ids));
-    }
+    if (d.to !== d.from) commitOrder(ids);
+    else { renderSidebar(); renderGrid(); }
+  }
+
+  // 落盘并重排：侧栏与卡片墙共用同一份 order，改一处两边一起变
+  function commitOrder(ids) {
+    TOOLS.sort(function (a, b) {
+      var ia = ids.indexOf(a.id), ib = ids.indexOf(b.id);
+      return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+    });
+    clickBlockedUntil = Date.now() + 200;
+    if (shell && typeof shell.saveOrder === 'function') shell.saveOrder(JSON.stringify(ids));
     renderSidebar();
     renderGrid();
+  }
+
+  /* ---------- 卡片墙长按拖动排序（live-DOM + FLIP：不预测坐标，滚动也不受影响） ---------- */
+  var gridDrag = null;
+
+  function gridScrollBox() {
+    return document.querySelector('.allapps-body') || document.getElementById('appGrid').parentNode;
+  }
+
+  // 记下所有卡片的当前位置（FLIP 第一帧）
+  function captureCards(root) {
+    var map = [];
+    Array.prototype.forEach.call(root.querySelectorAll('.card'), function (el) {
+      map.push([el, el.getBoundingClientRect()]);
+    });
+    return map;
+  }
+
+  // 改完 DOM 后用反位移抹平，再放开过渡（FLIP 第二、三帧）
+  function playFlip(map) {
+    map.forEach(function (pair) {
+      var el = pair[0], old = pair[1];
+      if (!el.parentNode || el.classList.contains('placeholder')) return;
+      var now = el.getBoundingClientRect();
+      var dx = old.left - now.left, dy = old.top - now.top;
+      if (!dx && !dy) return;
+      el.style.transition = 'none';
+      el.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    });
+    requestAnimationFrame(function () {
+      map.forEach(function (pair) {
+        var el = pair[0];
+        if (!el.parentNode) return;
+        el.style.transition = '';
+        el.style.transform = '';
+      });
+    });
+  }
+
+  function bindGridSort() {
+    var grid = document.getElementById('appGrid');
+    grid.onpointerdown = function (e) {
+      if (e.button !== 0) return;
+      var card = e.target.closest('.card[data-id]');
+      if (!card) return;
+      if (e.target.closest('.c-more')) return;      // ⋯ 菜单不参与拖拽
+      var x0 = e.clientX, y0 = e.clientY;
+      var hold = setTimeout(function () { beginGridDrag(card, e); }, 300);
+      function onMove(ev) {
+        if (Math.abs(ev.clientX - x0) > 4 || Math.abs(ev.clientY - y0) > 4) off();
+      }
+      function off() {
+        clearTimeout(hold);
+        grid.removeEventListener('pointermove', onMove);
+        grid.removeEventListener('pointerup', off);
+        grid.removeEventListener('pointercancel', off);
+      }
+      grid.addEventListener('pointermove', onMove);
+      grid.addEventListener('pointerup', off);
+      grid.addEventListener('pointercancel', off);
+    };
+  }
+
+  function beginGridDrag(card, ev) {
+    var grid = document.getElementById('appGrid');
+    var r = card.getBoundingClientRect();
+    if (!r.width) return;
+
+    var ghost = card.cloneNode(true);
+    ghost.classList.add('grid-ghost');
+    ghost.style.width = r.width + 'px';
+    ghost.style.height = r.height + 'px';
+    ghost.style.left = '0px';
+    ghost.style.top = '0px';
+    document.body.appendChild(ghost);
+
+    card.classList.add('placeholder');
+    grid.classList.add('dragging');
+    document.body.classList.add('grid-dragging');
+
+    gridDrag = {
+      grid: grid, box: gridScrollBox(), card: card, ghost: ghost,
+      order0: Array.prototype.map.call(grid.querySelectorAll('.card[data-id]'), function (el) { return el.dataset.id; }),
+      dx: r.left - ev.clientX, dy: r.top - ev.clientY,
+      x: ev.clientX, y: ev.clientY, raf: 0
+    };
+    moveGhost();
+    loopAutoScroll();
+
+    document.addEventListener('pointermove', onGridMove);
+    document.addEventListener('pointerup', endGridDrag);
+    document.addEventListener('pointercancel', endGridDrag);
+    if (grid.setPointerCapture && ev.pointerId !== undefined) {
+      try { grid.setPointerCapture(ev.pointerId); } catch (err) { /* 忽略 */ }
+    }
+  }
+
+  function moveGhost() {
+    var g = gridDrag;
+    if (!g) return;
+    g.ghost.style.transform =
+      'translate3d(' + (g.x + g.dx) + 'px,' + (g.y + g.dy) + 'px,0) rotate(-1.2deg) scale(1.03)';
+  }
+
+  // 拖到可见区上下边缘时持续滚动；滚动后 DOM 顺序不需要重算，FLIP 只在插入时跑
+  function loopAutoScroll() {
+    var g = gridDrag;
+    if (!g) return;
+    var box = g.box.getBoundingClientRect();
+    var edge = 48, speed = 0;
+    if (g.y < box.top + edge) speed = -Math.min(16, (box.top + edge - g.y) / 3);
+    else if (g.y > box.bottom - edge) speed = Math.min(16, (g.y - (box.bottom - edge)) / 3);
+    if (speed) g.box.scrollTop += speed;
+    g.raf = requestAnimationFrame(loopAutoScroll);
+  }
+
+  function onGridMove(e) {
+    var g = gridDrag;
+    if (!g) return;
+    g.x = e.clientX;
+    g.y = e.clientY;
+    moveGhost();
+
+    // 目标卡：指针底下那张（幽灵 pointer-events:none，取到的是真实卡片）
+    var el = document.elementFromPoint(e.clientX, e.clientY);
+    var over = el && el.closest ? el.closest('.card[data-id]') : null;
+    if (!over || over === g.card || !g.grid.contains(over)) return;
+
+    var r = over.getBoundingClientRect();
+    // 同一行的右侧、或下一行的上方 → 插到它后面
+    var after = (e.clientY > r.top + r.height * 0.6)
+             || (e.clientY > r.top + r.height * 0.4 && e.clientX > r.left + r.width * 0.5);
+    var next = after ? over.nextSibling : over;
+    if (g.card.nextSibling === next) return;
+
+    var map = captureCards(g.grid);
+    g.grid.insertBefore(g.card, next);
+    playFlip(map);
+  }
+
+  function endGridDrag() {
+    var g = gridDrag;
+    if (!g) return;
+    gridDrag = null;
+    document.removeEventListener('pointermove', onGridMove);
+    document.removeEventListener('pointerup', endGridDrag);
+    document.removeEventListener('pointercancel', endGridDrag);
+    if (g.raf) cancelAnimationFrame(g.raf);
+
+    g.ghost.remove();
+    g.grid.classList.remove('dragging');
+    document.body.classList.remove('grid-dragging');
+    g.card.classList.remove('placeholder');
+    g.card.style.transition = '';
+    g.card.style.transform = '';
+
+    var ids = Array.prototype.map.call(g.grid.querySelectorAll('.card[data-id]'),
+      function (el) { return el.dataset.id; });
+    var changed = ids.join('|') !== g.order0.join('|');
+    if (changed) commitOrder(ids);
   }
 
   /* ---------- 界面状态同步（环＝当前显示） ---------- */
@@ -816,6 +986,8 @@
       state.base = 'home';
       state.toolId = null;
     } else {
+      // 记下从哪儿进来的：从「全部应用」浮层点进来，返回时回浮层而不是回桌面
+      state.returnTo = state.overlay;
       // 已在工具页又点了另一个工具：页是同一个元素，标个 pulse 强制先出后入
       if (state.base === 'tool' && state.toolId && state.toolId !== id) {
         state.pulse = true; state.titleHold = true;
@@ -846,6 +1018,7 @@
     state.base = 'home';
     state.toolId = null;
     state.overlay = null;
+    state.returnTo = null;
     render();
   }
 
@@ -855,6 +1028,9 @@
     } else if (state.base === 'tool') {
       state.base = 'home';
       state.toolId = null;
+      // 从全部应用点进来的，返回回全部应用（浮层还开着，工具页留在后面）
+      if (state.returnTo === 'allapps') state.overlay = 'allapps';
+      state.returnTo = null;
     }
     render();
   }

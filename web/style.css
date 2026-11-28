@@ -13,6 +13,8 @@
   --panel-0: rgba(24,23,26,0);
   --panel-2: #1f1e21;
   --bubble: #26252a;
+  --card-txt: #14131a;           /* 卡片文字：深色主题黑字 */
+  --card-line: #ffffff;          /* 卡片文字描边：白 */
   --hover: #2e2d34;
   --hover-ctl: #35343c;
   --txt: #e8e8ea;
@@ -49,6 +51,8 @@
   --panel-0: rgba(245,244,242,0);
   --panel-2: #eeece8;
   --bubble: #eae8e4;
+  --card-txt: #ffffff;           /* 卡片文字：日间白字 */
+  --card-line: #000000;          /* 卡片文字描边：黑 */
   --hover: #e2dfda;
   --hover-ctl: #dcd8d2;
   --txt: #2b2b31;
@@ -206,6 +210,17 @@ button:focus-visible { outline: none; }
 
 .tool:hover { background: var(--hover); color: var(--txt-hi); }
 .tool.on { outline: 1px solid var(--ring); outline-offset: 3px; }
+
+/* 工具图标：18px，缩在状态灯右侧、名字左侧 */
+.t-ico {
+  width: 18px;
+  height: 18px;
+  margin-right: 8px;
+  border-radius: 4px;
+  object-fit: cover;
+  vertical-align: -4px;
+  flex: none;
+}
 
 /* 左缘状态灯：4px 宽，上下内缩 7px。左距 3px——留出灯座描边的位置，否则会被卡片边缘裁掉 */
 .lamp {
@@ -472,6 +487,26 @@ button:focus-visible { outline: none; }
   transition: background .12s var(--ease);
 }
 .run-card:hover { background: var(--hover); }
+.run-card .r-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 8px;
+  background-size: cover;
+  background-position: center;
+  opacity: .18;
+  pointer-events: none;
+  filter: saturate(.9) contrast(.95);
+}
+.run-card .r-name,
+.run-card .r-mem {
+  position: relative;
+  z-index: 1;
+}
+.run-card .r-dot,
+.run-card .r-close { z-index: 2; }
+.run-card:hover .r-bg { opacity: .24; }
+
 .run-card .r-name {
   font-size: 12px;
   line-height: 15px;
@@ -870,12 +905,14 @@ button:focus-visible { outline: none; }
 .inp::placeholder { color: var(--txt2); opacity: .7; }
 
 /* ---------- 全部应用页 ---------- */
-.allapps-body { padding: 0 12px 12px; }
+.allapps-body { padding: 10px 12px 12px; }
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(4, 221px);
-  gap: 12px;
+  grid-template-columns: repeat(5, 145px);
+  column-gap: 26px;
+  row-gap: 16px;
+  justify-content: center;
 }
 
 /* 空列表提示：导入卡上方一行灰字 */
@@ -888,21 +925,45 @@ button:focus-visible { outline: none; }
 .card {
   position: relative;
   box-sizing: border-box;
-  width: 221px;
-  height: 138px;
+  width: 145px;
+  aspect-ratio: 1 / 1;
   border: 0;
   border-radius: 9px;
   background: var(--bubble);
-  padding: 14px 12px;
+  padding: 11px 8px 10px;
   display: flex;
   flex-direction: column;
+  justify-content: flex-start;
   align-items: center;
   font: inherit;
   cursor: default;
-  transition: background .12s var(--ease), box-shadow .12s var(--ease), transform 220ms cubic-bezier(.22, 1, .36, 1);
+  overflow: hidden;
+  transition: background .12s var(--ease), box-shadow .12s var(--ease), transform 180ms cubic-bezier(.22, 1, .36, 1);
 }
-.card:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-hi); }
-.card:active { transform: scale(.985); transition-duration: .1s, .1s, .09s; }
+
+/* 卡片背景图标：铺满 + 压暗，不加遮罩 */
+.card .c-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-size: cover;
+  background-position: center;
+  opacity: .26;
+  pointer-events: none;
+  filter: saturate(.85) contrast(.92);
+  transition: opacity .18s var(--ease), transform 220ms cubic-bezier(.22, 1, .36, 1);
+}
+.card:hover .c-bg { opacity: .40; transform: scale(1.03); }
+.card .c-name, .card .c-desc { position: relative; z-index: 1; }
+.card .c-more, .card .c-dot { z-index: 2; }
+/* 卡片文字：不描边，靠字重区分层级（标题 800 / 介绍 600） */
+.card .c-name,
+.card .c-desc {
+  color: var(--card-txt);
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+.card:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-hi), 0 10px 22px -8px rgba(0,0,0,.38); transform: translateY(-4px); }
+.card:active { transform: translateY(-1px) scale(.985); transition-duration: .1s, .1s, .09s; }
 .card.card-in { animation: cardIn .2s var(--ease) both; }
 @keyframes cardIn {
   from { opacity: 0; transform: scale(.965); }
@@ -910,25 +971,28 @@ button:focus-visible { outline: none; }
 }
 
 .card .c-name {
-  font-size: 13.5px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 800;
   color: var(--txt);
-  max-width: 190px;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .card .c-desc {
-  margin-top: 6px;
+  margin-top: 5px;
   width: 100%;
-  height: 33px;
+  padding: 0 2px;
+  box-sizing: border-box;
   font-size: 11px;
-  line-height: 16.5px;
+  line-height: 13.5px;
   color: var(--txt3);
+  font-weight: 600;
   text-align: center;
+  word-break: break-word;
   overflow: hidden;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 6;      /* 132 卡片里最多放得下 6 行；再长就省略号 */
   -webkit-box-orient: vertical;
 }
 .card .c-dot {
@@ -973,18 +1037,37 @@ button:focus-visible { outline: none; }
 .tool-ghost[data-lamp="start"] .lamp { background: var(--warn); }
 .tool-ghost[data-lamp="err"] .lamp   { background: var(--err); }
 
+/* ---------- 卡片墙长按拖动排序（live-DOM + FLIP） ---------- */
+.card.placeholder { opacity: 0; pointer-events: none; }   /* 留位不画：占位格 */
+.grid.dragging .card:hover { transform: none; }
+.grid.dragging .card { cursor: grabbing; }
+body.grid-dragging { user-select: none; cursor: grabbing; }
+.grid-ghost {
+  position: fixed;
+  z-index: 45;
+  pointer-events: none;
+  opacity: .96;
+  will-change: transform;
+  transform: rotate(-1.2deg) scale(1.03);
+  box-shadow: 0 16px 30px -12px rgba(0, 0, 0, .55);
+}
+
 /* 导入卡：永远排最后 */
 .card.import {
   background: transparent;
   border: 1px dashed var(--dash);
   display: grid;
   place-items: center;
+  align-content: center;
+  justify-content: center;   /* .card 的 flex-start 在 grid 里会把轨道推到左边，这里拉回居中 */
+  justify-items: center;
+  text-align: center;
   color: var(--txt2);
   font-size: 12px;
 }
 .card.import:hover { border-color: var(--txt2); color: var(--txt); }
-.card.import .plus { font-size: 18px; line-height: 1; margin-bottom: 6px; }
-.card.import .hint { font-size: 11px; color: var(--txt2); margin-top: 6px; }
+.card.import .plus { font-size: 18px; line-height: 1; margin: 0 0 6px; text-align: center; }
+.card.import .hint { font-size: 11px; color: var(--txt2); margin: 0; text-align: center; }
 
 /* 运行区卡片：顺序变化用 FLIP 位移（220ms），进出场各自淡入淡出 */
 @keyframes rcIn {
@@ -1116,13 +1199,11 @@ button:focus-visible { outline: none; }
               0 0 0 2px rgba(255, 255, 255, .85);
 }
 
-/* 发光：只给"活着/出问题"这三种状态，灰色未运行不加；有无配色都一样 */
-[data-lamp="run"] .c-dot,
-.r-dot[data-s="run"]   { filter: drop-shadow(0 0 4px rgba(63, 185, 80, .85)); }
-[data-lamp="start"] .c-dot,
-.r-dot[data-s="start"] { filter: drop-shadow(0 0 4px rgba(227, 179, 65, .85)); }
-[data-lamp="err"] .c-dot,
-.r-dot[data-s="err"]   { filter: drop-shadow(0 0 4px rgba(248, 81, 73, .85)); }
+/* 发光：只给"活着/出问题"这三种状态，灰色未运行不加；有无配色都一样。
+   运行卡的状态灯不发光（只有颜色本体 + 黑白双层环）。 */
+[data-lamp="run"] .c-dot   { filter: drop-shadow(0 0 4px rgba(63, 185, 80, .85)); }
+[data-lamp="start"] .c-dot { filter: drop-shadow(0 0 4px rgba(227, 179, 65, .85)); }
+[data-lamp="err"] .c-dot   { filter: drop-shadow(0 0 4px rgba(248, 81, 73, .85)); }
 
 [data-lamp="run"] .lamp   { filter: drop-shadow(0 0 3px rgba(63, 185, 80, .90)); }
 [data-lamp="start"] .lamp { filter: drop-shadow(0 0 3px rgba(227, 179, 65, .90)); }

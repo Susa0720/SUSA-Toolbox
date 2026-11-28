@@ -17,6 +17,7 @@ struct ToolInfo
     QString entry;
     QStringList args;
     QString workdir;
+    QString icon;         // 图标 data URI；空 = 用网页内置的默认图
     bool valid = true;
     QString error;
 };

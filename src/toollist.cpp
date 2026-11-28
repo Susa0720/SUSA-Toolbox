@@ -4,6 +4,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QBuffer>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -21,6 +23,54 @@ QString firstString(const QJsonObject &o, const char *key)
 {
     const QJsonValue v = o.value(QLatin1String(key));
     return v.isString() ? v.toString().trimmed() : QString();
+}
+
+// 工具图标 → data URI。网页是 qrc:/ 页面，读不了盘上的 file://，
+// 所以图标在这里读进来、缩到 128px、转 PNG 后塞进 JSON（每张几 KB）。
+// declared 非空时优先用它（tool.json 的 icon 字段），否则按常见文件名找。
+QString iconDataUri(const QString &toolDir, const QString &declared)
+{
+    const QDir d(toolDir);
+    QStringList candidates;
+    if (!declared.isEmpty())
+        candidates << declared;
+    candidates << QStringLiteral("icon.png") << QStringLiteral("icon.svg")
+               << QStringLiteral("icon.jpg") << QStringLiteral("icon.jpeg")
+               << QStringLiteral("icon.webp") << QStringLiteral("icon.ico");
+
+    for (const QString &rel : candidates) {
+        if (rel.isEmpty())
+            continue;
+        const QFileInfo fi(d.filePath(rel));
+        if (!fi.isFile() || !fi.exists())
+            continue;
+        QFile f(fi.absoluteFilePath());
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray raw = f.readAll();
+        f.close();
+        if (raw.isEmpty())
+            continue;
+
+        // SVG 不缩放，原样当矢量图给网页
+        if (fi.suffix().compare(QLatin1String("svg"), Qt::CaseInsensitive) == 0)
+            return QStringLiteral("data:image/svg+xml;base64,")
+                 + QString::fromLatin1(raw.toBase64());
+
+        QImage img;
+        if (!img.loadFromData(raw))
+            continue;
+        if (img.width() > 128 || img.height() > 128)
+            img = img.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+        if (png.isEmpty())
+            continue;
+        return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+    }
+    return QString();
 }
 
 // 目录整体复制（导入用）。目标里同名文件先删再写，做完才 rename 成正式目录。
@@ -212,6 +262,7 @@ ImportCheck ToolLibrary::checkDir(const QString &dirPath, const QStringList &tak
     for (const QJsonValue &v : o.value(QStringLiteral("args")).toArray())
         t.args.append(v.toString());
     t.workdir = firstString(o, "workdir");
+    t.icon = iconDataUri(d.absolutePath(), firstString(o, "icon"));
 
     if (t.id.isEmpty() || t.name.isEmpty() || t.entry.isEmpty()) {
         r.error = QStringLiteral("必填字段缺失（id / name / entry）");
@@ -298,6 +349,7 @@ QString ToolLibrary::toolsJson() const
         o.insert(QStringLiteral("valid"), t.valid);
         o.insert(QStringLiteral("error"), t.error);
         o.insert(QStringLiteral("color"), colorOf(t.id));
+        o.insert(QStringLiteral("icon"), t.icon);
         arr.append(o);
     }
     return QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));

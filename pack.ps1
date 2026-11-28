@@ -50,6 +50,9 @@ Copy-Item (Join-Path $root 'updater\SusaUpdater.exe') $dist -Force
 # 启动会自建 tools\ data\，updates\ 归更新用；预置空目录省得首次启动报错
 foreach ($d in 'tools','data','updates') { New-Item -ItemType Directory (Join-Path $dist $d) -Force | Out-Null }
 
+# 仓库里的示例工具随包走（tools\hello、tools\web-demo），让用户开箱能看到两个样例
+Copy-Item (Join-Path $root 'tools\*') (Join-Path $dist 'tools') -Recurse -Force
+
 # 包内带一层顶层目录（与 zip 同名），避免用户「解压到当前文件夹」时几十个文件散落一地
 $zip = Join-Path $root "dist\SUSA-Toolbox-$Version-win64.zip"
 Remove-Item $zip -Force -ErrorAction SilentlyContinue
