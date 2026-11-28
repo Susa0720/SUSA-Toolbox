@@ -129,12 +129,66 @@
   function setStates(json) {
     try {
       var o = JSON.parse(json || '{}');
-      if (o && typeof o === 'object') states = o;
+      if (o && typeof o === 'object') {
+        var prev = states;
+        states = o;
+        notifyFaults(prev, o);
+      }
     } catch (e) { /* 保持原状态 */ }
     renderSidebar();
     renderGrid();
     syncChrome();
   }
+
+  /* ---------- 工具故障提示：红灯笼或闪退都要"吱一声" ---------- */
+  var faultBuf = [], faultTimer = 0, faultSeen = {};
+
+  function toolName(id) {
+    var t = toolById(id);
+    return (t && (t.name || t.id)) || id;
+  }
+
+  function pushFault(name, reason) {
+    faultBuf.push({ name: name, reason: reason });
+    clearTimeout(faultTimer);
+    faultTimer = setTimeout(flushFaults, 600);     // 600ms 内的合并成一条，避免刷屏
+  }
+
+  function flushFaults() {
+    if (!faultBuf.length) return;
+    var list = faultBuf;
+    faultBuf = [];
+    var msg;
+    if (list.length === 1) {
+      msg = '工具故障：' + list[0].name + '（' + list[0].reason + '）';
+    } else {
+      var names = list.map(function (f) { return f.name; });
+      if (names.join('、').length > 36) names = names.slice(0, 5);
+      msg = list.length + ' 个工具出现故障：' + names.join('、');
+    }
+    toast(msg);
+  }
+
+  // 状态从"非 err"变成"err"就算一次故障；一直是 err 的不重复报
+  function notifyFaults(prev, next) {
+    Object.keys(next || {}).forEach(function (id) {
+      if (next[id] !== 'err') return;
+      if (prev && prev[id] === 'err') return;
+      if (faultSeen[id]) return;
+      faultSeen[id] = true;
+      pushFault(toolName(id), '异常退出，可能闪退');
+    });
+  }
+
+  // 工具本身加载不出来（tool.json 坏了、缺入口）也算红灯，报一次原因
+  function notifyInvalidTools() {
+    TOOLS.forEach(function (t) {
+      if (t.valid !== false || faultSeen[t.id]) return;
+      faultSeen[t.id] = true;
+      pushFault(t.name || t.id, t.error || '无法加载');
+    });
+  }
+
 
   function loadStates() {
     if (!shell || typeof shell.toolStatesJson !== 'function') return;
@@ -149,6 +203,7 @@
     renderSidebar();
     renderGrid();
     syncChrome();
+    notifyInvalidTools();
   }
 
   function loadTools() {
@@ -1811,7 +1866,14 @@
       }
       if (shell && shell.toolState && shell.toolState.connect) {
         shell.toolState.connect(function (id, s) {
+          var was = states[id];
           states[id] = s;
+          if (was !== s) {
+            var p = {}, n = {};
+            p[id] = was; n[id] = s;
+            notifyFaults(p, n);
+          }
+          if (s === 'start' || s === 'run') delete faultSeen[id];   // 再跑一次，之后再坏还要报
           if (s === 'ghost' || s === 'err') delete closing[id];   // 关完了，卡会消失
           renderSidebar();
           renderGrid();
