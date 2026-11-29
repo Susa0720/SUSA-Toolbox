@@ -755,22 +755,117 @@
     }
   }
 
+  // ---- 设置页「检查最新版本」那一行 --------------------------------------
+  // UPDATE 管「有新版本 / 下载中 / 已就绪」，LAST_CHECK 管「刚查过、没有新版」。
+  // 两者都不依赖提醒条：用户把主页的下载提示关掉，这一行照样报状态。
+  var LAST_CHECK = null;
+  var chkBusy = false;      // 正在向 GitHub 查询
+
+  function fmtMB(bytes) {
+    if (!bytes) return '0.0';
+    return (bytes / 1048576).toFixed(1);
+  }
+
+  function updPhase() {
+    if (!UPDATE) {
+      if (LAST_CHECK && LAST_CHECK.ok && !LAST_CHECK.hasUpdate) return 'latest';
+      return 'idle';
+    }
+    if (UPDATE.downloading) return 'downloading';
+    if (UPDATE.ready) return 'ready';
+    if (UPDATE.error) return 'error';
+    return 'found';
+  }
+
+  function renderUpdateRow() {
+    var btn = document.getElementById('btnCheckUpdate');
+    var box = document.getElementById('updState');
+    var txt = document.getElementById('updStateTxt');
+    var meta = document.getElementById('updStateMeta');
+    if (!btn || !box || !txt) return;
+
+    var busy = runningIds().length > 0;
+    var ph = chkBusy ? 'checking' : updPhase();
+    var tag = (UPDATE && UPDATE.tag) || (LAST_CHECK && LAST_CHECK.latest) || '';
+    tag = String(tag).replace(/^v/i, '');
+    var v = tag ? '<span class="u-ver">v' + tag + '</span>' : '';
+    var body = '', more = '', cls = '', dis = false, label = '检查更新';
+
+    if (ph === 'checking') {
+      label = '检查中'; dis = true;
+    } else if (ph === 'latest') {
+      cls = 'plain';
+      body = '已是最新 ' + v;
+    } else if (ph === 'found') {
+      label = '更新';
+      body = '新版本 ' + v;
+    } else if (ph === 'downloading') {
+      label = '更新';
+      dis = true;
+      var tot = UPDATE.total || UPDATE.assetSize || 0;
+      body = '下载中 <span class="u-num">' + fmtMB(UPDATE.got) + ' / '
+           + (tot ? fmtMB(tot) + ' MB' : '—') + '</span>';
+      if (UPDATE.spd > 0) {
+        more = '<span class="u-num">' + (UPDATE.spd / 1048576).toFixed(1) + ' MB/s</span>';
+      }
+    } else if (ph === 'ready') {
+      label = '重启安装';
+      dis = busy;
+      body = v + ' 下载完成，待安装';
+      // 括号只在「自动安装开着、但工具有在跑」时出现
+      if (busy && SET.autoInstall) more = '<span class="u-hint">（工具全关后自动装）</span>';
+    } else if (ph === 'error') {
+      label = '更新';
+      cls = 'bad';
+      body = '下载失败，点「更新」重试';
+    }
+
+    btn.textContent = label;
+    btn.disabled = dis;
+    if (!body) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.className = 'upd-state' + (cls ? ' ' + cls : '');
+    txt.innerHTML = body;
+    meta.innerHTML = more;
+  }
+
+  // 自动安装挂起：等最后一个工具停掉再装
+  function maybeAutoInstall() {
+    if (!UPDATE || !UPDATE.waiting) return;
+    if (runningIds().length > 0) return;
+    UPDATE.waiting = false;
+    renderUpdateRow();
+    if (shell && typeof shell.installUpdate === 'function') shell.installUpdate();
+  }
+
   // 检查结果统一入库：有新版就摆上提醒条，没有就清掉
   function applyCheck(r) {
-    if (!r || !r.ok) return;
+    if (!r || !r.ok) {
+      LAST_CHECK = { ok: false, hasUpdate: false, latest: '' };
+      renderUpdateRow();
+      return;
+    }
     if (r.hasUpdate) {
       var same = UPDATE && UPDATE.tag === r.latest;
       UPDATE = {
         tag: r.latest, url: r.url, notes: r.notes,
         assetName: r.assetName, assetUrl: r.assetUrl,
         assetSize: r.assetSize, assetSha: r.assetSha,
-        ready: same ? !!UPDATE.ready : false
+        ready: same ? !!UPDATE.ready : false,
+        waiting: same ? !!UPDATE.waiting : false,
+        error: false
       };
       updOff = false;
+      LAST_CHECK = { ok: true, hasUpdate: true, latest: r.latest || '' };
     } else {
       UPDATE = null;
+      LAST_CHECK = { ok: true, hasUpdate: false, latest: r.current || '' };
     }
     renderWarn();
+    renderUpdateRow();
   }
 
   // 下载更新包：C++ 起系统 curl 下到 updates\<版本>\，进度按文件大小轮询回来
@@ -778,9 +873,15 @@
     if (!shell || !UPDATE || UPDATE.downloading || UPDATE.ready) return;
     if (typeof shell.downloadUpdate !== 'function' || !UPDATE.assetUrl) return;
     UPDATE.downloading = true;
+    UPDATE.error = false;
+    UPDATE.waiting = false;
     UPDATE.got = 0;
     UPDATE.total = UPDATE.assetSize || 0;
+    UPDATE.spd = 0;
+    UPDATE._lastGot = 0;
+    UPDATE._lastMs = 0;
     renderWarn();
+    renderUpdateRow();
     shell.downloadUpdate(UPDATE.tag, UPDATE.assetUrl, UPDATE.assetSha || '');
   }
 
@@ -790,23 +891,46 @@
     if (e.phase === 'progress') {
       if (!UPDATE) return;
       UPDATE.downloading = true;
+      var now = Date.now();
+      if (UPDATE._lastMs && e.got > UPDATE._lastGot) {
+        var bps = (e.got - UPDATE._lastGot) * 1000 / Math.max(1, now - UPDATE._lastMs);
+        UPDATE.spd = UPDATE.spd ? (UPDATE.spd * 2 + bps) / 3 : bps;   // 三次滑动平均，别让数字乱跳
+      }
       UPDATE.got = e.got || 0;
       UPDATE.total = e.total || UPDATE.assetSize || 0;
+      UPDATE._lastGot = UPDATE.got;
+      UPDATE._lastMs = now;
       renderWarn();
+      renderUpdateRow();
     } else if (e.phase === 'ready') {
       if (!UPDATE) return;
       UPDATE.downloading = false;
       UPDATE.ready = true;
+      UPDATE.error = false;
       UPDATE.path = e.path || '';
       renderWarn();
-      toast('新版本 ' + UPDATE.tag + ' 已就绪，重启即装上');
-      if (SET.autoInstall && typeof shell.installUpdate === 'function') shell.installUpdate();
+      toast('新版本 ' + UPDATE.tag + ' 下载完成，待安装');
+      if (SET.autoInstall && typeof shell.installUpdate === 'function') {
+        if (runningIds().length === 0) shell.installUpdate();
+        else UPDATE.waiting = true;      // 工具还在跑，等它们停
+      }
+      renderUpdateRow();
     } else if (e.phase === 'error') {
       // 失败了就把状态退回"可下载"，别让用户卡在"立即重启"上
-      if (UPDATE) { UPDATE.downloading = false; UPDATE.ready = false; UPDATE.got = 0; renderWarn(); }
+      if (UPDATE) {
+        UPDATE.downloading = false;
+        UPDATE.ready = false;
+        UPDATE.error = true;
+        UPDATE.waiting = false;
+        UPDATE.got = 0;
+        UPDATE.spd = 0;
+        UPDATE._lastMs = 0;
+        renderWarn();
+        renderUpdateRow();
+      }
       toast(e.error || '下载失败');
     } else if (e.phase === 'busy') {
-      if (UPDATE) { UPDATE.downloading = true; renderWarn(); }
+      if (UPDATE) { UPDATE.downloading = true; renderWarn(); renderUpdateRow(); }
     } else if (e.phase === 'installing') {
       toast('正在安装 ' + (e.tag || '') + '，马上重启…');
     }
@@ -1735,6 +1859,7 @@
     }
 
     syncProxyControls();
+    renderUpdateRow();     // 重绘设置页时把更新行按当前状态写回去
   }
 
   // 代理地址与测试按钮只在 http / socks5 下可用
@@ -1768,6 +1893,17 @@
         sw.classList.toggle('on', on);
         sw.setAttribute('aria-checked', on ? 'true' : 'false');
         setSetting(sw.dataset.key, on);
+        if (sw.dataset.key === 'autoInstall') {
+          if (!on) {
+            // 关掉自动安装：挂起的那次不再自动装，交给用户手点
+            if (UPDATE) UPDATE.waiting = false;
+          } else if (UPDATE && UPDATE.ready) {
+            // 刚打开就已有包在等：工具有在跑就挂起，没有就直接装
+            if (runningIds().length > 0) UPDATE.waiting = true;
+            else if (shell && typeof shell.installUpdate === 'function') shell.installUpdate();
+          }
+          renderUpdateRow();
+        }
         return;
       }
       var dir = e.target.closest('[data-dir]');
@@ -1878,13 +2014,22 @@
     var chk = document.getElementById('btnCheckUpdate');
     if (chk) {
       chk.addEventListener('click', function () {
-        if (!shell || typeof shell.checkUpdate !== 'function') return;
-        chk.disabled = true;
-        var label = chk.textContent;
-        chk.textContent = '检查中…';
+        if (!shell) return;
+
+        // 同一个按钮三种动作：点安装 / 点下载 / 点检查
+        var ph = updPhase();
+        if (ph === 'ready') {
+          if (runningIds().length > 0) return;      // 有工具在跑，按钮本来就灰着
+          if (typeof shell.installUpdate === 'function') shell.installUpdate();
+          return;
+        }
+        if (ph === 'found' || ph === 'error') { startDownload(); return; }
+
+        if (typeof shell.checkUpdate !== 'function' || chkBusy) return;
+        chkBusy = true;
+        renderUpdateRow();
         shell.checkUpdate(function (json) {
-          chk.disabled = false;
-          chk.textContent = label;
+          chkBusy = false;
           var r = {};
           try { r = JSON.parse(json) || {}; } catch (e) { r = {}; }
           applyCheck(r);
@@ -1895,6 +2040,7 @@
           } else {
             toast(r.error || '检查失败');
           }
+          renderUpdateRow();
         });
       });
     }
@@ -2054,6 +2200,8 @@
           renderGrid();
           renderRunArea();
           syncChrome();
+          renderUpdateRow();     // 工具启停会改变"能不能装"的判断
+          maybeAutoInstall();    // 自动安装挂起中、工具全停了就装
         });
       }
       if (shell && shell.toolViewReady && shell.toolViewReady.connect) {
