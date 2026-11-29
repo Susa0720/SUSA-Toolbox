@@ -147,7 +147,7 @@ ToolLibrary::ToolLibrary(const QString &rootDir, QObject *parent)
 
 QString ToolLibrary::shellVersion()
 {
-    return QStringLiteral("0.1.0-alpha.1");   // 与设置页「关于」保持一致
+    return QStringLiteral("0.1.0-alpha.2");   // 与设置页「关于」保持一致
 }
 
 QString ToolLibrary::toolsDir() const

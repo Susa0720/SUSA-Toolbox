@@ -1086,9 +1086,6 @@ body.grid-dragging { user-select: none; cursor: grabbing; }
   pointer-events: none;
 }
 .run-empty.rc-in { animation: rcIn .4s var(--ease) both; }
-.page.noanim{transition:none !important;}
-
-
 /* ── 鹰角同款玻璃 ─────────────────────────────────────────────
    底：整窗铺一层 #18171ae6（取自 Hypergryph Launcher 的玻璃层），
    面板浮在上面，面板之间与四周的缝露出这层玻璃；靠边缘略透，

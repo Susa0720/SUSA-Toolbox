@@ -4,8 +4,10 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPoint>
+#include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QPointer>
 #include <QTimer>
 #include <QVariant>
 #include <QWebEngineView>
@@ -107,6 +109,7 @@ public:
 
 signals:
     void toolStateChanged(const QString &id, const QString &state);
+    void toolViewReady(const QString &id);   // 视图内容已就绪、也已经露脸：网页可以切过去了
     void memoryChanged(const QString &json);
     void closeRequested();                 // 还有工具在跑：让网页弹关箱确认
     void importDone(const QString &json);  // importPath 的异步结果，转给网页
@@ -128,6 +131,8 @@ private slots:
     void pushMemory();
 
 private:
+    friend class ShellBridge;   // 回执 shellSwapped 要直接落到露脸流程里
+
     QWebEngineView *ensureView(const QString &id);
     void removeToolNow(const QString &id);   // 进程已退：目录移进 data\trash
     void applyThemeToViews();
@@ -140,6 +145,12 @@ private:
     void finishViewSwitch();                 // 工具页→工具页：旧视图退完后换页 + 淡入
     QColor panelColor() const;
     void applyThrottle();                    // 按 m_bgThrottle 冻结/唤醒非当前视图
+    void markViewReady(const QString &id);   // 视图已露脸：通知网页可以切页（只算一次）
+    void revealView(QWebEngineView *v, const QString &id);   // 先置透明再 show + 淡入（唯一露脸入口）
+    void showViewNow(QWebEngineView *v);     // 露脸动作本体：show + raise + 淡入
+    void onShellSwapped(const QString &id);  // 网页「贴」到目标页时的回执 → 才让视图露脸
+    QString themeScriptSource() const;       // 首帧前注入的换肤脚本（DocumentCreation）
+    void installThemeScript(QWebEngineView *v);
     QString resolveTheme(const QString &mode) const;   // system → 按系统配色判定 light/dark
 
     QWebEngineView *m_view = nullptr;
@@ -152,10 +163,17 @@ private:
     QTimer m_dragTimer;
     QTimer m_memTimer;
     QTimer m_hideTimer;                      // 淡出结束后收宿主（420ms 单发）
-    QTimer m_enterTimer;                     // 等外壳工具页入场半段再让视图露脸（400ms 单发）
+    QTimer m_viewReadyTimer;                 // 兜底：内容迟迟不就绪也放行网页切页（1500ms 单发）
+    QTimer m_revealTimer;                    // 兜底：网页迟迟不回执也要让视图露脸（1500ms 单发）
+    QPointer<QWebEngineView> m_revealView;   // 等回执期间「该露脸的那个视图」
+    QString m_revealId;                      // 等回执期间对应的工具 id（空＝没在等）
+    QString m_shellReadyId;                  // 最近一次「壳已让出位置」回执对应的工具 id
+    qint64 m_shellReadyMs = 0;               // 上面那条回执的时刻（毫秒），过期就不认
+    QString m_readyPending;                  // 正在等视图就绪的工具 id（空＝没在等）
+    QSet<QString> m_viewLoaded;              // 已经 loadFinished 过的工具页（二次打开可立刻露脸）
     QTimer m_switchTimer;                    // 工具页→工具页：等旧视图淡出再换页（400ms 单发）
     QWebEngineView *m_switchTo = nullptr;    // m_switchTimer 到点时切到哪个视图
-    QWebEngineView *m_pendingView = nullptr; // m_enterTimer 到点时该显示哪个视图
+    QWebEngineView *m_pendingView = nullptr; // 露脸流程里「该显示哪个视图」
     QPoint m_dragOffset;
     bool m_dragging = false;
     bool m_homeVisible = false;
@@ -204,6 +222,8 @@ public slots:
     void hideTools();
     void stopTool(const QString &id);
     QString toolStatesJson();
+    // 外壳把目标页「贴」回台前的那一刻回执（armSwap 里 add('on') 之后立刻调）
+    void shellSwapped(const QString &id);
 
     // 保活与资源（P4）
     void setHomeVisible(bool on);
@@ -236,6 +256,7 @@ public slots:
 signals:
     void toolsChanged(const QString &json);
     void toolState(const QString &id, const QString &state);
+    void toolViewReady(const QString &id);       // 视图就绪：网页这时才把 base 切到 tool
     void themeChanged(const QString &theme);
     void memory(const QString &json);
     void closeAsked();                           // 有工具在跑：网页弹关箱确认

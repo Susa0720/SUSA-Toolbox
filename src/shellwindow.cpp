@@ -34,6 +34,7 @@
 #include <QLabel>
 #include <QMimeData>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
 #include <QPropertyAnimation>
@@ -51,12 +52,17 @@
 #include <QVBoxLayout>
 #include <QWebChannel>
 #include <QWebEnginePage>
+#include <QWebEngineScript>
 #include <QWebEngineScriptCollection>
 #include <QWebEngineView>
 
 #ifdef Q_OS_WIN
 #  include <windows.h>
 #endif
+
+// 外壳切页一拍：web/style.css 的 .page transition 是 .4s，与 shell.js 的 HALF 同值。
+// 跨层切换要求工具视图跟外壳对齐，用同一个数，改一处就得三处一起改。
+static constexpr int kShellHalf = 400;
 
 // ---------- 桌面快捷方式（首次解压运行后自动生成） ----------
 // 只做两件事：拿真实桌面目录、用 IShellLink 写 .lnk。
@@ -328,23 +334,30 @@ ShellWindow::ShellWindow(QWidget *parent)
         // 退场完成后：已离开工具页（空），或当前工具根本没在跑（崩了 / 起不来）→ 收宿主，
         // 让底下的外壳工具页占位文案露出来。
         const QString s = m_currentTool.isEmpty() ? QString() : m_runner->stateName(m_currentTool);
-        const bool live = (s == QLatin1String("run") || s == QLatin1String("start"));
+        const bool live = (s == QLatin1String("run") || s == QLatin1String("start")
+                           || s == QLatin1String("stopping"));
         if (!live)
             m_toolHost->hide();
     });
 
-    // 进场时视图要慢半拍：外壳工具页的页头在 400ms 才开始淡入，视图若此刻已经露面，
-    // 页头就会「先灰一下再变实」。等外壳页入场半段开始，两者一起走完 400ms。
-    m_enterTimer.setSingleShot(true);
-    m_enterTimer.setInterval(400);
-    connect(&m_enterTimer, &QTimer::timeout, this, [this] {
-        if (m_currentTool.isEmpty() || !m_pendingView)
+    // 兜底放行：内容迟迟不就绪（起不来 / 一直不 loadFinished）也不能把用户晾在主页，
+    // 1.5s 后照样让网页切进去看故障页。正常路径由 loadFinished 提前收掉这条定时器。
+    m_viewReadyTimer.setSingleShot(true);
+    m_viewReadyTimer.setInterval(1500);
+    connect(&m_viewReadyTimer, &QTimer::timeout, this, [this] {
+        const QString id = m_readyPending;
+        if (id.isEmpty())
             return;
-        m_toolHost->show();
-        m_toolHost->raise();
-        fadeInView(m_pendingView);
-        applyThrottle();
+        // 到这一刻还没等来 loadFinished：只放行网页切页，**不要 show 宿主**。
+        // 宿主一露脸盖住的就是一张空视图：工具还在起 / 已经崩了的时候，
+        // 用户看到的是纯白一片，连外壳里那张故障页都被压在下面。
+        markViewReady(id);
     });
+
+    // 兜底露脸：网页那边若没回执（脚本异常、切页被连点打断），也不能让视图永远藏着。
+    m_revealTimer.setSingleShot(true);
+    m_revealTimer.setInterval(1500);
+    connect(&m_revealTimer, &QTimer::timeout, this, [this] { onShellSwapped(m_revealId); });
 
     // 工具页 → 工具页：旧视图先按 400ms 退场，到点再换页并让新视图淡入，
     // 正好和外壳页「400 出 / 400 入」对齐（第 39 条的单层可见规则）。
@@ -850,20 +863,59 @@ void ShellWindow::applyThemeToViews()
     const QString txt   = dark ? QStringLiteral("#e8e8ea") : QStringLiteral("#2b2b31");
     const QString txt2  = dark ? QStringLiteral("#8a8a95") : QStringLiteral("#70707a");
     const QString panel = dark ? QStringLiteral("#18171a") : QStringLiteral("#f5f4f2");
-    const QString js = QStringLiteral(
-        "var d=document.documentElement;"
-        "d.dataset.theme='%1';"
-        "d.style.setProperty('--susa-txt','%2');"
-        "d.style.setProperty('--susa-txt2','%3');"
-        "d.style.setProperty('--susa-panel','%4');"
-        "var s=document.getElementById('susa-base');"
-        "if(!s){s=document.createElement('style');s.id='susa-base';"
-        "(document.head||d).appendChild(s);}"
-        "s.textContent='html{color:%2}';")
-        .arg(m_theme, txt, txt2, panel);
-    for (QWebEngineView *v : m_toolViews)
-        v->page()->runJavaScript(js);
+    const QString js = themeScriptSource();
+    for (QWebEngineView *v : m_toolViews) {
+        installThemeScript(v);          // 源码跟着主题变，下一次导航从首帧起就是对的
+        v->page()->runJavaScript(js);   // 已经加载好的文档当场改
+    }
     applyChrome();          // 面板色底也跟着走
+}
+
+// 首帧前的换肤脚本：DocumentCreation 注入时 <html> 往往还没解析出来，
+// 所以先试一次，失败就挂 MutationObserver 等它出现——赶在首次绘制之前落到属性上，
+// 否则工具页会先用自己的（深色）主题画一帧，再被 loadFinished 后的注入改成浅色，看着就是闪一下。
+QString ShellWindow::themeScriptSource() const
+{
+    const bool dark = (m_theme == QLatin1String("dark"));
+    const QString txt   = dark ? QStringLiteral("#e8e8ea") : QStringLiteral("#2b2b31");
+    const QString txt2  = dark ? QStringLiteral("#8a8a95") : QStringLiteral("#70707a");
+    const QString panel = dark ? QStringLiteral("#18171a") : QStringLiteral("#f5f4f2");
+    return QStringLiteral(
+        "(function(){"
+        "  function apply(){"
+        "    var d=document.documentElement;"
+        "    if(!d) return false;"
+        "    d.dataset.theme='%1';"
+        "    d.style.setProperty('--susa-txt','%2');"
+        "    d.style.setProperty('--susa-txt2','%3');"
+        "    d.style.setProperty('--susa-panel','%4');"
+        "    var s=document.getElementById('susa-base');"
+        "    if(!s){s=document.createElement('style');s.id='susa-base';"
+        "      (document.head||d).appendChild(s);}"
+        "    s.textContent='html{color:%2}';"
+        "    return true;"
+        "  }"
+        "  if(apply()) return;"
+        "  var mo=new MutationObserver(function(){ if(apply()) mo.disconnect(); });"
+        "  mo.observe(document,{childList:true,subtree:true});"
+        "})();")
+        .arg(m_theme, txt, txt2, panel);
+}
+
+void ShellWindow::installThemeScript(QWebEngineView *v)
+{
+    QWebEngineScriptCollection &col = v->page()->scripts();
+    const QString name = QStringLiteral("susa-theme");
+    const QList<QWebEngineScript> old = col.find(name);
+    for (const QWebEngineScript &s : old)
+        col.remove(s);
+    QWebEngineScript sc;
+    sc.setName(name);
+    sc.setInjectionPoint(QWebEngineScript::DocumentCreation);
+    sc.setWorldId(QWebEngineScript::MainWorld);
+    sc.setRunsOnSubFrames(false);
+    sc.setSourceCode(themeScriptSource());
+    col.insert(sc);
 }
 
 void ShellWindow::openUrl(const QString &url)
@@ -878,8 +930,8 @@ QWebEngineView *ShellWindow::ensureView(const QString &id)
     if (QWebEngineView *v = m_toolViews.value(id))
         return v;
 
-    // 不再透明：视图自己铺面板色，从隐藏到可见的第一帧就是面板色 + 已渲染内容，
-    // 因此不需要任何遮罩窗口（箱子内不允许出现第二块顶层窗口）。
+    // 工具视图保持透明：圆角由页面里的 #susa-chrome-bg 画（12px），视图一旦不透明
+    // 就会铺出一个矩形，四角立刻变尖。首开闪不闪由「没就绪不 show」保证，不靠改底色。
     auto *v = new DropView(m_toolHost);
     connect(v, &DropView::pathsDropped, this, &ShellWindow::importPaths);
     v->setAttribute(Qt::WA_TranslucentBackground);
@@ -898,12 +950,23 @@ QWebEngineView *ShellWindow::ensureView(const QString &id)
 
     m_toolViews.insert(id, v);
     m_toolStack->addWidget(v);
-    connect(v, &QWebEngineView::loadFinished, this, [this, v](bool ok) {
+    installThemeScript(v);      // 每次导航都从首帧起就是箱子当前主题
+    connect(v, &QWebEngineView::loadFinished, this, [this, v, id](bool ok) {
+        writeLog(QStringLiteral("normal"),
+                 QStringLiteral("view loadFinished: %1 ok=%2").arg(id).arg(ok ? 1 : 0));
         if (!ok)
             return;
         v->setWindowTitle(QString());   // 页面加载后 Qt 会再把 title 灌回来
         applyThemeToViews();
-        fadeInView(v);
+        m_viewLoaded.insert(id);
+        if (v != m_toolStack->currentWidget() || m_currentTool != id)
+            return;                     // 后台页自己加载完，不露脸
+        // 内容已经出来了才露脸：这一刻起宿主可见，第一帧就是成品，不会再有空面板
+        if (!m_hideTimer.isActive() && !m_switchTimer.isActive()) {
+            revealView(v, id);   // 先置透明再 show + 淡入
+            return;
+        }
+        markViewReady(id);
     });
     applyChrome();
     return v;
@@ -921,23 +984,37 @@ void ShellWindow::showTool(const QString &id)
     QWebEngineView *old = qobject_cast<QWebEngineView *>(m_toolStack->currentWidget());
     m_currentTool = id;
     m_pendingView = v;
+    writeLog(QStringLiteral("normal"),
+             QStringLiteral("showTool %1 host=%2 loaded=%3 hide=%4 switch=%5")
+                 .arg(id)
+                 .arg(m_toolHost->isVisible() ? 1 : 0)
+                 .arg(m_viewLoaded.contains(id) ? 1 : 0)
+                 .arg(m_hideTimer.isActive() ? 1 : 0)
+                 .arg(m_switchTimer.isActive() ? 1 : 0));
 
     if (m_hideTimer.isActive()) {
         // 刚被判「离开」但还没真收起：直接换页、把淡出接回淡入，不重做整段 400ms 入场
         m_hideTimer.stop();
-        m_enterTimer.stop();
         m_switchTimer.stop();
         m_switchTo = nullptr;
         m_toolStack->setCurrentWidget(v);
-        fadeInView(v);
+        revealView(v, id);
         applyThrottle();
         return;
     }
 
     if (!m_toolHost->isVisible()) {
         m_toolStack->setCurrentWidget(v);
-        if (!m_enterTimer.isActive())
-            m_enterTimer.start();
+        // 推迟露脸：宿主一旦 show，底下那片网页就全看见了。等页面内容真的出来再 show，
+        // 用户看到的第一帧就是工具本身，而不是一帧空面板。
+        if (m_viewLoaded.contains(id)) {
+            revealView(v, id);           // 已加载过的工具：内容现成，等外壳撕完这一拍再淡入
+        } else {
+            // 兜底计时器必须保证在跑：上次的 pending 没清干净时单发定时器可能早已停掉，
+            // 只判 m_readyPending != id 会漏掉重启，工具起得慢就永远等不到放行。
+            m_readyPending = id;         // 等 loadFinished 或 1.5s 兜底
+            m_viewReadyTimer.start();
+        }
         applyThrottle();
         return;
     }
@@ -959,6 +1036,7 @@ void ShellWindow::showTool(const QString &id)
     m_switchTimer.stop();
     m_switchTo = nullptr;
     m_toolStack->setCurrentWidget(v);
+    markViewReady(id);
     applyThrottle();
 }
 
@@ -986,7 +1064,8 @@ void ShellWindow::hideTools()
     const QString leaving = m_currentTool;
     m_currentTool.clear();
     m_pendingView = nullptr;
-    m_enterTimer.stop();              // 还没露脸就被切走：取消入场
+    m_viewReadyTimer.stop();          // 还没露脸就被切走：兜底放行也一并取消
+    m_readyPending.clear();
     m_switchTimer.stop();             // 工具页→工具页的换页也一并取消
     m_switchTo = nullptr;
 
@@ -1011,6 +1090,105 @@ QColor ShellWindow::panelColor() const
 {
     return m_theme == QLatin1String("dark") ? QColor(0x18, 0x17, 0x1a)
                                             : QColor(0xf5, 0xf4, 0xf2);
+}
+
+// 视图已露脸：告诉网页"可以切过去了"。只对还在等的那一个生效，重复调用无副作用。
+// 唯一的「露脸」入口：先让文档全透明，再 show + 400ms 淡入。
+// QWebEngineView 一 show 就参与合成，紧跟着再调 fadeInView 会先露出 1~2 帧实心内容，
+// 观感就是「工具界面啪一下直接出现、没有渐变」，和外壳那 400ms 过渡完全对不上。
+//
+// 注意必须先 animation='none' 再设 opacity：上一次的 `susa-fadein ... both` 还挂在
+// documentElement 上，animation-fill-mode:both 会把它钉在终态 opacity:1，
+// **动画的优先级高于内联 style** —— 只写 opacity:'0' 是无效的，show 那一帧依旧是实心。
+void ShellWindow::revealView(QWebEngineView *v, const QString &id)
+{
+    if (!v)
+        return;
+    // 同一只在等这一拍的视图重复进来（showTool 与 toolViewReady 会各调一次），
+    // 再排一遍会把刚被回执清掉的状态又设回去，1500ms 兜底到点再 show 一次 → 重播淡入。
+    if (v == m_revealView && id == m_revealId)
+        return;
+    QPointer<QWebEngineView> guard(v);
+    // 跨层（外壳页 ↔ 工具视图）两段对齐：
+    //   0–400ms   外壳「撕」旧页；工具视图此时不可见，没有可撕的东西
+    //   400–800ms 外壳「贴」工具页，工具视图同一时刻淡入，两边各 400ms
+    // 但「同一时刻」不能靠两边各数一个 400ms 来对——起点不同（一次 WebChannel 往返的差），
+    // 实测页头会先到、内容后到。所以这里只发令（markViewReady），视图露脸交给
+    // onShellSwapped：网页把目标页贴回台前的那一帧回调过来，两边才算真正同一起点。
+    // 工具页里换工具也走同一条握手（用户定的节奏：通道 3 在 400–800ms 淡入）：
+    // 网页先把旧页头/旧内容淡出 400ms，到点换内容并回执，视图才 show + 淡入。
+    v->page()->runJavaScript(
+        QStringLiteral(
+            "(function(){var d=document.documentElement;if(!d)return;"
+            "d.style.animation='none';"      // 先摘掉 fill:both 留下的终态
+            "d.style.opacity='0';"
+            "void d.offsetWidth;})();"),     // 强制重算，确保这一帧就是透明的
+        [this, guard, id](const QVariant &) {
+            if (!guard || guard != m_toolStack->currentWidget())
+                return;
+            // 回执先到、视图后到（工具起得慢）：壳已经让出位置，视图一就绪就露脸。
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (m_shellReadyId == id && m_shellReadyMs > 0 && now - m_shellReadyMs < 3000) {
+                showViewNow(guard);
+                markViewReady(id);       // 兜底：网页若还没落页，这一发让它落
+                return;
+            }
+            // 否则排队等回执。两条计时器各数各的会差一次 WebChannel 往返，
+            // 页头先到、内容后到——那正是「标题先跳一下」。时钟交给网页。
+            // 先挂好待露脸的视图再发令：发令之后网页随时可能立刻回执。
+            m_revealView = guard;
+            m_revealId = id;
+            m_revealTimer.start();           // 网页万一不回执（脚本异常/切页被打断）也要露脸
+            markViewReady(id);               // 发令：外壳开始撕旧页（跨层）或淡出旧内容（页内）
+        });
+}
+
+void ShellWindow::showViewNow(QWebEngineView *v)
+{
+    if (!v || v != m_toolStack->currentWidget())
+        return;
+    m_toolHost->show();
+    m_toolHost->raise();
+    fadeInView(v);
+    writeLog(QStringLiteral("normal"), QStringLiteral("view show: %1").arg(m_currentTool));
+}
+
+// 网页把目标页「贴」回台前（`.page.on` 加上的那一帧）时的回执：
+// 只有这一刻才让视图露脸，页头与内容同帧起跑。
+void ShellWindow::onShellSwapped(const QString &id)
+{
+    writeLog(QStringLiteral("normal"),
+             QStringLiteral("shell swapped: %1 (reveal=%2)").arg(id, m_revealId));
+    if (!id.isEmpty()) {
+        // 记一笔「壳已为这个工具让出位置」：视图若晚到，就绪时凭这条立即露脸，
+        // 不必再等一次回执（页内换工具时这就是常态）。
+        m_shellReadyId = id;
+        m_shellReadyMs = QDateTime::currentMSecsSinceEpoch();
+    }
+    if (m_revealId.isEmpty() || id != m_revealId)
+        return;
+    m_revealTimer.stop();
+    QWebEngineView *v = m_revealView;
+    m_revealView = nullptr;
+    m_revealId.clear();
+    showViewNow(v);
+}
+
+void ShellWindow::markViewReady(const QString &id)
+{
+    if (id.isEmpty())
+        return;
+    writeLog(QStringLiteral("normal"),
+             QStringLiteral("view ready: %1 (pending=%2, current=%3)").arg(id, m_readyPending, m_currentTool));
+    // 迟到的 ready 会带着别的工具的名义进来（日志里见过 view ready: bilidown 而 pending=demo-crash）。
+    // 网页侧靠判等挡住了，源头也堵掉：只对当前工具报就绪。
+    if (id != m_currentTool)
+        return;
+    if (m_readyPending == id) {
+        m_viewReadyTimer.stop();
+        m_readyPending.clear();
+    }
+    emit toolViewReady(id);
 }
 
 // 圆角交给页面自己画（CSS border-radius，抗锯齿），不用窗口区域裁剪：
@@ -1063,7 +1241,8 @@ void ShellWindow::fadeInView(QWebEngineView *v)
     if (!v)
         return;
     static const char *kJs =
-        "(function(){var d=document.documentElement;if(!d||!document.head)return;"
+        "(function(){var d=document.documentElement;if(!d)return;"
+        "if(!document.head){d.style.opacity='1';return;}"   // 兜底：别把页面永远留在全透明
         "var id='susa-fadein-style';"
         "if(!document.getElementById(id)){"
         "var s=document.createElement('style');s.id=id;"
@@ -1104,12 +1283,15 @@ void ShellWindow::finishViewSwitch()
     m_toolStack->setCurrentWidget(v);
 
     const QString s = m_currentTool.isEmpty() ? QString() : m_runner->stateName(m_currentTool);
-    const bool live = (s == QLatin1String("run") || s == QLatin1String("start"));
+    const bool live = (s == QLatin1String("run") || s == QLatin1String("start")
+                       || s == QLatin1String("stopping"));
     if (live) {
-        fadeInView(v);
+        revealView(v, m_currentTool);   // 先置透明再淡入，别让新页实心抢一帧
     } else {
-        // 新工具没在跑：视图是空页，别让它压住外壳页的占位文案
+        // 新工具没在跑：视图是空页，别让它压住外壳页的占位文案。
+        // 但网页那边还在等 toolViewReady，不放行就永远卡在旧页面。
         m_toolHost->hide();
+        markViewReady(m_currentTool);
     }
     applyThrottle();
 }
@@ -1145,7 +1327,9 @@ void ShellWindow::applyThrottle()
 {
     for (auto it = m_toolViews.cbegin(); it != m_toolViews.cend(); ++it) {
         QWebEngineView *v = it.value();
-        const bool isCurrent = (it.key() == m_currentTool) && m_toolHost->isVisible();
+        // 是否"当前页"只看指到谁：宿主还没 show 的那几百毫秒里，当前页不能被冻掉，
+        // 否则首帧要等到解冻后才渲染，露脸时又是一片空白。
+        const bool isCurrent = (it.key() == m_currentTool);
         if (!m_bgThrottle || isCurrent) {
             v->page()->setLifecycleState(QWebEnginePage::LifecycleState::Active);
         } else {
@@ -1218,20 +1402,28 @@ void ShellWindow::onToolState(const QString &id, const QString &state, int port)
     if (QWebEngineView *v = m_toolViews.value(id)) {
         if (state == QLatin1String("run") && port > 0) {
             const QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(port));
-            if (v->url() != url)
+            if (v->url() != url) {
+                m_viewLoaded.remove(id);   // 换新端口＝新文档：等它 loadFinished 再露脸
                 v->load(url);
+            }
         }
     }
 
     if (id == m_currentTool) {
-        const bool live = (state == QLatin1String("run") || state == QLatin1String("start"));
+        const bool live = (state == QLatin1String("run") || state == QLatin1String("start")
+                           || state == QLatin1String("stopping"));
         if (live) {
-            if (!m_toolHost->isVisible() && !m_enterTimer.isActive()) {
-                m_pendingView = m_toolViews.value(id);
-                m_enterTimer.start();      // 与 showTool 同一条入场时序
+            m_pendingView = m_toolViews.value(id);
+            // 同一端口重开不会再有 loadFinished（url 没变、不重新 load）：内容现成，统一走露脸入口
+            if (QWebEngineView *v = m_pendingView) {
+                if (!m_toolHost->isVisible() && m_viewLoaded.contains(id)
+                    && v == m_toolStack->currentWidget()) {
+                    revealView(v, id);
+                }
             }
         } else {
-            m_enterTimer.stop();
+            if (m_readyPending == id)
+                markViewReady(id);         // 起不来 / 已停：照样放行，让网页进去看故障页
             // 工具页→工具页的换页仍在进行（旧视图正淡出）：交给 finishViewSwitch 收尾，
             // 这里直接 hide 会把还在淡出的旧内容一帧砍掉。
             if (m_toolHost->isVisible() && !m_switchTimer.isActive()) {
@@ -1262,6 +1454,7 @@ ShellBridge::ShellBridge(ShellWindow *win, QObject *parent)
         connect(lib, &ToolLibrary::changed, this,
                 [this, lib] { emit toolsChanged(lib->toolsJson()); });
     connect(win, &ShellWindow::toolStateChanged, this, &ShellBridge::toolState);
+    connect(win, &ShellWindow::toolViewReady, this, &ShellBridge::toolViewReady);
     connect(win, &ShellWindow::memoryChanged, this, &ShellBridge::memory);
     connect(win, &ShellWindow::closeRequested, this, &ShellBridge::closeAsked);
     connect(win, &ShellWindow::importDone, this, &ShellBridge::importResult);
@@ -1324,6 +1517,7 @@ void ShellBridge::showTool(const QString &id) { m_win->showTool(id); }
 void ShellBridge::startTool(const QString &id) { m_win->startTool(id); }
 void ShellBridge::hideTools()                 { m_win->hideTools(); }
 void ShellBridge::stopTool(const QString &id) { m_win->stopTool(id); }
+void ShellBridge::shellSwapped(const QString &id) { m_win->onShellSwapped(id); }
 QString ShellBridge::toolStatesJson()         { return m_win->toolStatesJson(); }
 
 // ---------- P5：关箱 / 导入 / 移除 / 颜色 ----------

@@ -60,6 +60,10 @@ ToolProcess::ToolProcess(const QString &id, QObject *parent)
     m_probeTimer->setInterval(250);
     connect(m_probeTimer, &QTimer::timeout, this, &ToolProcess::onProbeTimeout);
 
+    m_killTimer = new QTimer(this);
+    m_killTimer->setSingleShot(true);
+    connect(m_killTimer, &QTimer::timeout, this, &ToolProcess::onKillTimeout);
+
     m_net = new QNetworkAccessManager(this);
 
     m_proxy = qEnvironmentVariable("SUSA_PROXY");
@@ -125,6 +129,7 @@ QString ToolProcess::stateName() const
 {    switch (m_state) {
     case Starting: return QStringLiteral("start");
     case Running:  return QStringLiteral("run");
+    case Stopping: return QStringLiteral("stopping");
     case Failed:   return QStringLiteral("err");
     case Stopped:
     default:       return QStringLiteral("ghost");
@@ -141,6 +146,8 @@ void ToolProcess::setState(State s)
 
 void ToolProcess::start(const QString &program, const QStringList &args, const QString &workdir)
 {
+    if (m_state == Stopping)
+        return;                        // 还没关干净：不许插队重启（否则延迟链会打到新进程上）
     if (m_proc && m_proc->state() != QProcess::NotRunning)
         return;
 
@@ -148,6 +155,9 @@ void ToolProcess::start(const QString &program, const QStringList &args, const Q
     m_port = 0;
     m_probeTries = 0;
     m_stopping = false;
+    m_killTimer->stop();
+    m_killStep = 0;
+    ++m_gen;                           // 上一代的退出链从此刻起作废
 
     delete m_proc;
     m_proc = new QProcess(this);
@@ -214,16 +224,18 @@ void ToolProcess::probe()
     QNetworkRequest req(QUrl(QStringLiteral("http://127.0.0.1:%1/").arg(m_port)));
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     m_reply = m_net->get(req);
-    connect(m_reply, &QNetworkReply::finished, this, [this] {
-        if (!m_reply)
+    // 捕获局部指针，不认成员：abort() 会同步 emit finished，成员那时可能已被置空
+    QNetworkReply *r = m_reply;
+    connect(r, &QNetworkReply::finished, this, [this, r] {
+        r->deleteLater();
+        if (m_reply == r)
+            m_reply = nullptr;
+        if (m_state == Stopped || m_state == Stopping || m_state == Failed)
+            return;                    // 已经关掉/正在关：别再把它拉回 Running
+        if (r->error() != QNetworkReply::NoError)
             return;
-        const bool ok = (m_reply->error() == QNetworkReply::NoError);
-        m_reply->deleteLater();
-        m_reply = nullptr;
-        if (ok) {
-            m_probeTimer->stop();
-            setState(Running);
-        }
+        m_probeTimer->stop();
+        setState(Running);
     });
 }
 
@@ -245,52 +257,72 @@ void ToolProcess::onProbeTimeout()
 
 void ToolProcess::stop()
 {
+    if (m_state == Stopping)
+        return;                        // 幂等：已经在关了
+
+    m_probeTimer->stop();
+    // 先摘成员再 abort：abort() 在栈内就同步 emit finished，回调会把 m_reply 置空
+    if (QNetworkReply *r = m_reply) {
+        m_reply = nullptr;
+        r->abort();
+        r->deleteLater();
+    }
+
     if (!m_proc || m_proc->state() == QProcess::NotRunning) {
+        ++m_gen;                       // 作废未走完的退出链
+        m_killTimer->stop();
+        m_killStep = 0;
+        m_stopping = false;
         setState(Stopped);
         return;
     }
-    if (m_stopping)
-        return;
+
     m_stopping = true;
-    m_probeTimer->stop();
-    if (m_reply) {
-        m_reply->abort();
-        m_reply->deleteLater();
-        m_reply = nullptr;
-    }
+    setState(Stopping);                // 立刻表态：UI 别再把这个工具当成还能点开
+    m_proc->closeWriteChannel();
 
     // 优雅退出链：关 stdin → 2s → terminate → 1s → 整棵进程树 TerminateJobObject
-    m_proc->closeWriteChannel();
-    QProcess *proc = m_proc;
-    QTimer::singleShot(2000, this, [this, proc] {
-        if (proc->state() == QProcess::NotRunning)
-            return;
-        proc->terminate();
-        QTimer::singleShot(1000, this, [this, proc] {
-            if (proc->state() == QProcess::NotRunning)
-                return;
+    m_killGen = ++m_gen;               // 这条链只属于当前代
+    m_killStep = 0;
+    m_killTimer->start(2000);
+}
+
+void ToolProcess::onKillTimeout()
+{
+    if (m_killGen != m_gen)
+        return;                        // 这一代已被 start() 作废
+    if (!m_proc || m_proc->state() == QProcess::NotRunning)
+        return;
+    if (m_killStep == 0) {
+        m_proc->terminate();
+        m_killStep = 1;
+        m_killTimer->start(1000);
+        return;
+    }
 #ifdef Q_OS_WIN
-            if (m_job) {
-                TerminateJobObject(static_cast<HANDLE>(m_job), 1);
-                return;                       // 树死光后 onFinished 会收尾
-            }
+    if (m_job) {
+        TerminateJobObject(static_cast<HANDLE>(m_job), 1);
+        return;                        // 树死光后 onFinished 会收尾
+    }
 #endif
-            proc->kill();
-        });
-    });
+    m_proc->kill();
 }
 
 void ToolProcess::onFinished(int code, QProcess::ExitStatus status)
 {
+    if (sender() != m_proc)
+        return;                        // 旧进程（已 delete）的尾巴，不认
     m_probeTimer->stop();
-    if (m_reply) {
-        m_reply->abort();
-        m_reply->deleteLater();
+    m_killTimer->stop();
+    m_killStep = 0;
+    if (QNetworkReply *r = m_reply) {
         m_reply = nullptr;
+        r->abort();
+        r->deleteLater();
     }
     m_port = 0;
 
-    if (m_stopping) {
+    if (m_stopping || m_state == Stopping) {
         m_stopping = false;
         setState(Stopped);            // 正常关掉
     } else if (status == QProcess::CrashExit || code != 0) {
@@ -320,7 +352,8 @@ void ToolRunner::start(const QString &id, const QString &program, const QStringL
         });
         connect(p, &ToolProcess::output, this, &ToolRunner::output);
     }
-    if (p->state() == ToolProcess::Starting || p->state() == ToolProcess::Running)
+    if (p->state() == ToolProcess::Starting || p->state() == ToolProcess::Running
+        || p->state() == ToolProcess::Stopping)
         return;
     p->start(program, args, workdir);
     emit stateChanged(id, p->stateName(), p->port());

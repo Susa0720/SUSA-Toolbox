@@ -16,7 +16,7 @@ class ToolProcess : public QObject
     Q_OBJECT
 
 public:
-    enum State { Stopped, Starting, Running, Failed };
+    enum State { Stopped, Starting, Running, Stopping, Failed };
 
     ToolProcess(const QString &id, QObject *parent = nullptr);
     ~ToolProcess() override;
@@ -37,6 +37,7 @@ private slots:
     void onReadyRead();
     void onFinished(int code, QProcess::ExitStatus status);
     void onProbeTimeout();
+    void onKillTimeout();            // 优雅退出链：2s 后 terminate、再 1s 后 kill 整棵树
 
 private:
     void setState(State s);
@@ -47,6 +48,7 @@ private:
     void *m_job = nullptr;          // HANDLE：每工具一个 Job，收进程树用
     QProcess *m_proc = nullptr;
     QTimer *m_probeTimer = nullptr;
+    QTimer *m_killTimer = nullptr;  // 退出链定时器：成员而非 singleShot，便于作废
     QNetworkAccessManager *m_net = nullptr;
     QNetworkReply *m_reply = nullptr;
     QString m_buf;
@@ -54,6 +56,9 @@ private:
     State m_state = Stopped;
     int m_port = 0;
     int m_probeTries = 0;
+    int m_gen = 0;                  // 代际号：start() 必 ++，旧一代的延迟动作自动作废
+    int m_killGen = 0;              // 当前这条退出链所属的代
+    int m_killStep = 0;             // 0 = 等 2s 后 terminate，1 = 等 1s 后 kill
     bool m_stopping = false;
 };
 

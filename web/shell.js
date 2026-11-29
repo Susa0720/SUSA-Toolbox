@@ -13,7 +13,7 @@
   ];
 
   var TOOLS = [];          // 来自 shell.toolsJson()：{id,dir,name,desc,valid,error,color}
-  var state = { base: 'home', overlay: null, toolId: null, first: true, returnTo: null };
+  var state = { base: 'home', overlay: null, toolId: null, first: true, returnTo: null, pendingTool: null, shownTool: null, entryTimer: 0, entryDeferred: false };
   var states = {};         // id -> 'ghost' | 'start' | 'run' | 'err'（P3 由真实进程推来）
   var closing = {};        // id -> true：已点关闭，等进程真正退出（退出链最长约 3s）
   var mem = {};            // id -> bytes（P4，C++ 每 2s 推一次，仅主页可见时）
@@ -55,6 +55,144 @@
     el.classList.remove('on');
   }
 
+  // 400ms 后把目标页接回来（入场只此一处，别处不许再 add('on')）
+  function armSwap(top) {
+    swapTimer = setTimeout(function () {
+      swapTimer = 0;
+      pendingTop = null;
+      var el = pageEl(top);
+      if (el) el.classList.add('on');
+      // 跨层进入时内容层同样是「挂上这一帧才写」：淡出那 400ms 里工具页上留的是旧内容，
+      // 不提前把新标题/新占位写进去（虽然那时整页 opacity 0，但概念上不许抢先）。
+      if (top === 'tool' && state.entryDeferred) {
+        state.entryDeferred = false;
+        paintToolPage();
+      }
+      // 工具页贴回台前的那一帧：通知 C++ 现在才能让工具视图露脸。
+      // 两边各数一个 400ms 会因起点不同而错开（页头先到、内容后到），
+      // 所以把「露脸」这个动作挂到这一帧上，页头与内容同帧起跑。
+      if (top === 'tool' && window.shell && shell.shellSwapped) {
+        shell.shellSwapped(state.pendingTool || state.toolId || '');
+      }
+      syncChrome();
+    }, HALF);
+  }
+
+  // 内容层的淡入 / 淡出。用 Web Animations：不像内联 style + transition 那样残留样式。
+  // fadeIn 前先把该元素上残留的动画（含 fadeOut 的 fill:forwards）全部 cancel，
+  // 否则 forwards 会一直压着 opacity:0，淡入跑完又被打回 0。
+  function fadeInShell(el) {
+    if (!el || !el.animate) return;
+    if (el.getAnimations) el.getAnimations().forEach(function (a) { a.cancel(); });
+    el.animate([{ opacity: 0 }, { opacity: 1 }],
+               { duration: HALF, easing: 'cubic-bezier(.2,.7,.3,1)' });
+  }
+
+  // 与整页摘挂同一节奏的前半段：先让旧内容淡出 400ms，再换内容淡入 400ms。
+  // 返回动画句柄，交给调用方在换内容时 cancel。
+  function fadeOutShell(el) {
+    if (!el || !el.animate) return null;
+    if (el.getAnimations) el.getAnimations().forEach(function (a) { a.cancel(); });
+    return el.animate([{ opacity: 1 }, { opacity: 0 }],
+                      { duration: HALF, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' });
+  }
+
+  // 落到某个工具页：标题、占位/故障内容、base 一次性落定，同帧写入，中间不许有定时器。
+  // 正常工具走 onViewReady；坏工具与亮红灯的工具走这里（它们没有原生视图）。
+  function enterToolPage(id) {
+    state.pendingTool = null;
+    state.base = 'tool';
+    state.toolId = id;
+    state.overlay = null;
+    state.faultPic = 0;          // 故障页重新抽一张图
+    state.holdLive = 0;          // 别再压占位：故障页要立刻见人
+    // 同一个工具自己崩掉时 toolId 没变，按「换了工具」的判定会走成「直接换内容、没有过渡」。
+    // 清掉记录，强制它也走 400 出 + 400 入。
+    state.shownTool = null;
+    render();
+  }
+
+  // 工具页的内容层：标题 + 占位/故障内容。只写 DOM，不碰动画。
+  function paintToolPage() {
+    var t = toolById(state.toolId);
+    var name = t ? t.name : '工具';
+    // 标题与内容在同一个函数里写，天然同帧；不许再有定时器插在两者之间
+    // （以前靠 titleHold 延 400ms 躲「标题抢在内容前跳」，那个定时器从状态回报算起，
+    //  与内容层的时钟起点不同，反而把两者拆开）。
+    document.getElementById('toolTitle').textContent = name;
+    var s = states[state.toolId] || 'ghost';
+    var ph = document.getElementById('toolPh');
+    var offline = (t && t.valid === false);        // 加载就坏
+    var crashed = (s === 'err');                    // 跑起来又异常退出
+    if (offline || crashed) {
+      // 坏工具 / 闪退都走同一张故障页：标题、随机图、说明 + 故障信息原文
+      if (!state.faultPic) state.faultPic = 1 + Math.floor(Math.random() * 3);
+      ph.innerHTML = '<div class="ph-fault"><div class="ph-neon"><div class="ph-title" data-t="喜报！工具故障！">喜报！工具故障！</div></div>' +
+        '<img class="ph-pic" src="fault/fault-0' + state.faultPic + '.png" alt="">' +
+        '<div class="ph-sub">♡该找维修工具的工具维修工具了♡</div>' +
+        '故障信息：<span class="ph-err"></span></div>';
+      ph.querySelector('.ph-err').textContent =
+        offline ? (t.error || '未知错误') : '异常退出，可能闪退';
+    } else {
+      // 启动中不写字：运行栏卡片的状态灯已经在说"启动中"，工具页里再说一遍是重复信息
+      ph.textContent = (s === 'start' || s === 'stopping') ? '' : '工具没有在运行';
+    }
+    // 工具正常运转（run）时，这块占位/故障层整个撤掉，既不显示也不参与淡入淡出。
+    // 留着它只是为了让「启动中垫底」和「故障页」有地方落脚。
+    ph.style.display = (s === 'run') ? 'none' : '';
+    return ph;
+  }
+
+  // 工具页落页的那一拍。三条通道的起跑点就三处，别处不许再发：
+  //   ① 整页摘挂 —— render 的通用分支（armSwap 400ms 后加 .on）
+  //   ② 页头 + 占位/故障 —— 这里
+  //   ③ 原生视图 —— 由这里（页内换工具）或 armSwap（跨层）发出的回执决定
+  // 与通道 ① 同一节奏：页已在台前时，旧内容先淡出 400ms，到点再换内容淡入 400ms；
+  // 视图在回执那一帧才开始淡入，正好落在 400–800ms 这段。
+  function playToolEntry() {
+    // 页内换工具时 state.toolId 还是旧工具、新工具挂在 pendingTool 上：
+    // 前半段要淡出的是旧内容，到点才落页换成新工具。
+    var target = state.pendingTool || state.toolId;
+    var changed = (state.shownTool !== target);
+    var tpEl = pageEl('tool');
+    var inFront = !!(tpEl && tpEl.classList.contains('on'));
+    if (!changed) { paintToolPage(); return; }     // 同一个工具的状态刷新：只改内容，不动画
+    state.shownTool = target;
+    if (!inFront) {                                // 跨层进入：整页负责，内容层不单独动
+      // 内容也不立刻写：留到 armSwap 把工具页挂回台前那一帧（旧页淡出期间仍显示旧内容）
+      state.entryDeferred = true;
+      return;
+    }
+    state.entryDeferred = false;
+    var head = tpEl.querySelector('.page-head');
+    var ph = document.getElementById('toolPh');
+    // 目标工具正常运转时它没有这层内容，就不该让它参与这两段动画
+    // （以前视图淡出的同时占位层还在淡入，两层半透明叠在一起就是用户看到的闪屏）
+    var needPh = (states[target] || 'ghost') !== 'run';
+    var out1 = fadeOutShell(head);
+    var out2 = needPh ? fadeOutShell(ph) : null;
+    if (state.entryTimer) clearTimeout(state.entryTimer);
+    state.entryTimer = setTimeout(function () {
+      state.entryTimer = 0;
+      if (out1) out1.cancel();
+      if (out2) out2.cancel();
+      // 到点这一刻才算正式落页（等价于 onViewReady，只是由内容层的时钟触发）
+      if (state.pendingTool) {
+        state.pendingTool = null;
+        state.base = 'tool';
+        state.toolId = target;
+        state.overlay = null;
+        state.holdLive = 0;
+      }
+      var now = pageEl('tool');
+      paintToolPage();
+      fadeInShell(now ? now.querySelector('.page-head') : null);
+      if ((states[target] || 'ghost') !== 'run') fadeInShell(document.getElementById('toolPh'));
+      // 到点发回执：原生视图从这一帧起 show + 淡入（通道 ③ 落在 400–800ms）。
+      if (window.shell && shell.shellSwapped) shell.shellSwapped(target || '');
+    }, HALF);
+  }
+
   function render() {
     // 首帧直接落定，别让启动时也走一遍 800ms（会先白一下）
     if (state.first) {
@@ -78,24 +216,46 @@
     var leavingTool = (wasTool && keep[keep.length - 1] !== 'tool');
     if (leavingTool) {
       state.holdLive = Date.now() + 500;
+      state.shownTool = null;        // 离开工具页：下次进来重新落一次（重播淡入）
+      state.entryDeferred = false;   // 跨层进入若没走到 armSwap，别把待写标记留到下一次
       setTimeout(syncChrome, 520);   // 到点把 live 还回去，免得下次进工具页也不显示占位文字
     }
-
-    clearTimeout(swapTimer);
 
     // 工具页里换工具：页是同一个元素，靠 pulse 强制它先出后入
     if (state.pulse) { state.pulse = false; pages.forEach(function (el) { el.classList.remove('on'); }); }
 
     var top = keep[keep.length - 1];
 
+    // 已经稳稳停在目标页上：什么都不用做。
+    // 少了这条，切换期间/之后任何一次状态回报触发的 render()（工具报 start→run、内存刷新、
+    // syncChrome 回灌……）都会把整段「摘 400 + 挂 400」重播一遍——页头先淡出再淡入，
+    // 用户看到的就是「工具名先出现、闪一下、才真正淡入」。
+    // 判据只看目标页是否已带 .on 且没有切页计时器在跑（pendingTop 在 armSwap 到点后就被清空，
+    // 单靠它挡不住切换完成后的重入）。
+    var parked = pageEl(top);
+    if (parked && !swapTimer && parked.classList.contains('on')) {
+        pendingTop = null;
+        syncChrome();
+        return;
+    }
+
     // 正在切往同一个目标：不要再重排一次。
     // 一次切换期间 syncChrome/状态回报会反复调 render()，每次都 clearTimeout 重开计时器，
     // 就会把入场无限推后——实测表现为"页永远不出现、内容区全空"。
+    // 注意：这里**不能**先 clearTimeout 再早退，那样计时器被清掉、又不再重排，
+    // 目标页就永远等不到 .on —— 现象是工具内容出来了、外壳的工具页却一直黑着
+    // （顶部的返回按钮和工具名整条不见）。
     if (pendingTop === top && top) {
+      if (!swapTimer) armSwap(top);      // 计时器被清过就补一次
       lock(HALF * 2);
       syncChrome();
       return;
     }
+
+    clearTimeout(swapTimer);
+
+    // 工具页：跨层切换跟外壳原来那套「先摘后挂」两段走，由 C++ 的 revealView 让工具视图
+    // 在第二段（400ms 处）一起淡入，两边各 400ms 对齐。这里不特殊处理，走下面的通用流程。
 
     // 一、不管去哪儿，先把眼前这一层淡出（0 → 400ms）。
     // 不变量：任何时刻最多只有一层内容可见。两页同时可见就必然双重曝光或时长不齐，
@@ -104,13 +264,7 @@
 
     // 二、400ms 后只把唯一的目标页接回来（400 → 800ms）。
     pendingTop = top;
-    swapTimer = setTimeout(function () {
-      swapTimer = 0;
-      pendingTop = null;
-      var el = pageEl(top);
-      if (el) el.classList.add('on');
-      syncChrome();
-    }, HALF);
+    armSwap(top);
 
     lock(HALF * 2);
     syncChrome();
@@ -169,14 +323,13 @@
     toast(msg);
   }
 
-  // 状态从"非 err"变成"err"就算一次故障；一直是 err 的不重复报
+  // 闪退不弹提示：工具页那张故障页已经把「异常退出，可能闪退」写在正中间了，
+  // 顶上再来一条 toast 是同一句话说两遍。这里只登记，供再次运行时清账用。
   function notifyFaults(prev, next) {
     Object.keys(next || {}).forEach(function (id) {
       if (next[id] !== 'err') return;
       if (prev && prev[id] === 'err') return;
-      if (faultSeen[id]) return;
       faultSeen[id] = true;
-      pushFault(toolName(id), '异常退出，可能闪退');
     });
   }
 
@@ -530,7 +683,8 @@
   function runningIds() {
     return TOOLS.filter(function (t) {
       var s = states[t.id];
-      return s === 'start' || s === 'run';
+      // stopping 也算在跑：卡片留到进程真的退干净，别让它提前消失再"重开"一次
+      return s === 'start' || s === 'run' || s === 'stopping';
     }).map(function (t) { return t.id; });
   }
 
@@ -541,7 +695,7 @@
       var mem_el = c.querySelector('.r-mem');
       if (!mem_el) return;
       var s = states[c.dataset.id];
-      mem_el.textContent = (s === 'start') ? '启动中…' : fmtMem(mem[c.dataset.id]);
+      mem_el.textContent = (s === 'start') ? '启动中…' : (s === 'stopping' ? '正在关闭…' : fmtMem(mem[c.dataset.id]));
     });
   }
 
@@ -974,38 +1128,16 @@
     document.getElementById('btnSettings').classList.toggle('on', state.overlay === 'settings');
 
     if (state.base === 'tool' && state.toolId) {
-      var t = toolById(state.toolId);
-      var name = t ? t.name : '工具';
-      // 工具页里换工具：标题等新页入场时再换，别抢在旧画面还没淡完时跳（用户 2026-11-26 报闪）
-      if (state.titleHold) {
-        setTimeout(function () { document.getElementById('toolTitle').textContent = name; }, HALF);
-        state.titleHold = false;
-      } else {
-        document.getElementById('toolTitle').textContent = name;
-      }
-      var s = states[state.toolId] || 'ghost';
-      var ph = document.getElementById('toolPh');
-      if (t && t.valid === false) {
-        // 确定损坏的工具：进得来，但只显示故障说明（错误串用 textContent 注入，别当 HTML）
-        if (!state.faultPic) state.faultPic = 1 + Math.floor(Math.random() * 3);
-        // 故障页固定三行：标题、随机图、说明 + 错误原文
-
-        ph.innerHTML = '<div class="ph-fault"><div class="ph-neon"><div class="ph-title" data-t="喜报！工具故障！">喜报！工具故障！</div></div>' +
-          '<img class="ph-pic" src="fault/fault-0' + state.faultPic + '.png" alt="">' +
-          '<div class="ph-sub">♡该找维修工具的工具维修工具了♡</div>' +
-          '故障信息：<span class="ph-err"></span></div>';
-        ph.querySelector('.ph-err').textContent = t.error || '未知错误';
-      } else {
-        ph.textContent =
-          (s === 'start') ? '正在启动…' : (s === 'err' ? '工具启动失败' : '工具没有在运行');
-      }
+      playToolEntry();
+    } else {
+      state.shownTool = null;      // 离开工具页：下次进来重新落一次
+      state.entryDeferred = false;
     }
 
-    // 工具视图盖上来时，藏掉底下的占位文字（否则会透过透明页面看见）
-    // 覆盖层打开时底页仍是工具页：占位文字同样要藏住，
-    // 否则「工具没有在运行」会在出页那 400ms 里闪一下（用户 2026-11-26 报）
+    // 工具视图盖上来时，藏掉底下的占位文字（视图已不透明，这条只剩占位文案语义）
+    // 只有真跑起来才算 live：启动中/正在关都不算，占位文字在这两态里是空的
     var live = (state.base === 'tool' && state.toolId &&
-                (states[state.toolId] === 'run' || states[state.toolId] === 'start')) ||
+                (states[state.toolId] === 'run')) ||
                (Date.now() < (state.holdLive || 0));
     var toolPage = pageEl('tool');
     if (toolPage) toolPage.classList.toggle('live', !!live);
@@ -1018,8 +1150,13 @@
     // 顶部小弹窗（toast）不在此列：它落在工具视图上沿之上，无需让位。
     var floating = (modalEl && !modalEl.hidden);
     var liveView = onTool && !(curTool && curTool.valid === false) && !floating;
+    // 正在等视图就绪：这几百毫秒里 C++ 已经在换页了，网页这边一律不许再碰 show/hide——
+    // 尤其是「工具页 → 另一个工具」：base 还停着旧工具，照旧调 showTool(旧)，会把
+    // C++ 刚发起的 400ms 换页当场掐掉，界面就卡在旧工具上不动了。
+    var waitingView = !!state.pendingTool && !state.overlay;
     if (shell && typeof shell.showTool === 'function') {
-      if (liveView) shell.showTool(state.toolId);
+      if (waitingView) { /* 等 C++ 报就绪，别惊动它 */ }
+      else if (liveView) shell.showTool(state.toolId);
       else shell.hideTools();
     }
     // 只有主页在眼前才需要每 2s 的内存读数（§4.3）
@@ -1040,30 +1177,57 @@
     if (sameTool) {
       state.base = 'home';
       state.toolId = null;
-    } else {
-      // 记下从哪儿进来的：从「全部应用」浮层点进来，返回时回浮层而不是回桌面
-      state.returnTo = state.overlay;
-      // 已在工具页又点了另一个工具：页是同一个元素，标个 pulse 强制先出后入
-      if (state.base === 'tool' && state.toolId && state.toolId !== id) {
-        state.pulse = true; state.titleHold = true;
-        // 工具页→工具页：旧视图要淡出 400ms，这期间先压住占位文字，
-        // 否则「工具没有在运行」会从旧内容底下透出来。
-        state.holdLive = Date.now() + 420;
-        setTimeout(syncChrome, 440);
-      }
-      state.base = 'tool';
-      state.toolId = id;
-      state.overlay = null;      // 覆盖层销毁（设计决议 §5）
-      state.faultPic = 0;        // 每次进故障页重新抽一张图
-      // 只有「用户点开」才拉进程。syncChrome 每轮都会调 showTool，
-      // 启动放在那边会让启动即退出的工具形成 状态变→同步→再启动 的死循环。
-      var t = toolById(id);
-      if (t && t.valid !== false && shell && typeof shell.startTool === 'function') shell.startTool(id);
+      state.pendingTool = null;
+      render();
+      return;
     }
+    if (state.pendingTool === id && state.base !== 'tool') return;   // 已经在等它了
+
+    // 记下从哪儿进来的：从「全部应用」浮层点进来，返回时回浮层而不是回桌面
+    state.returnTo = state.overlay;
+    // 已在工具页又点了另一个工具：页是同一个元素，标个 pulse 强制先出后入
+    if (state.base === 'tool' && state.toolId && state.toolId !== id) {
+      state.pulse = true;
+      // 工具页→工具页：新页靠 pulse 先出后入，占位文字在这半拍里别翻出来
+      state.holdLive = Date.now() + 420;
+      setTimeout(syncChrome, 440);
+    }
+    state.overlay = null;      // 覆盖层销毁（设计决议 §5）
+    state.faultPic = 0;        // 每次进故障页重新抽一张图
+
+    var t = toolById(id);
+    if (!t || t.valid === false) {
+      // 坏工具没有原生视图：没什么可等的，直接落页看故障说明
+      enterToolPage(id);
+      return;
+    }
+
+    // 推迟落页：先把视图拉起来，等 C++ 报「内容就绪」再切过去。
+    // 这几百毫秒里外壳还停在原页面——不空页、不闪白，两层淡入淡出可以直接叠上。
+    // 只有「用户点开」才拉进程：syncChrome 每轮都会调 showTool，
+    // 启动放那边会让启动即退出的工具形成 状态变→同步→再启动 的死循环。
+    state.pendingTool = id;
+    if (shell && typeof shell.startTool === 'function') shell.startTool(id);
+    if (shell && typeof shell.showTool === 'function') shell.showTool(id);
+    render();
+  }
+
+  // C++ 报视图已露脸：这时才把 base 切到工具页，外壳淡出与视图淡入重叠
+  function onViewReady(id) {
+    if (!id || id !== state.pendingTool) return;
+    state.pendingTool = null;
+    state.base = 'tool';
+    state.toolId = id;
+    state.overlay = null;
+    state.holdLive = Date.now() + HALF;    // 视图刚露脸，占位文字别在这半拍里翻出来
+    // 回执不在这里发：跨层进入由 armSwap「贴」的那一帧发，页内换工具由
+    // playToolEntry 的 400ms 定时器发。视图晚于外壳就绪时，C++ 那边凭
+    // 「壳已让出位置」的记录（m_shellReadyId）在就绪时直接露脸，不用再等一次回执。
     render();
   }
 
   function toggleOverlay(name) {
+    state.pendingTool = null;    // 开覆盖层：正在等的那个工具作废，视图由 hideTools 收走
     state.overlay = (state.overlay === name) ? null : name;
     if (state.overlay === 'settings') loadSettings();   // 每次进设置页回读一次权威值
     render();
@@ -1072,6 +1236,7 @@
   function goHome() {
     state.base = 'home';
     state.toolId = null;
+    state.pendingTool = null;
     state.overlay = null;
     state.returnTo = null;
     render();
@@ -1080,6 +1245,8 @@
   function goBack() {
     if (state.overlay) {
       state.overlay = null;
+    } else if (state.pendingTool) {
+      state.pendingTool = null;    // 还没切过去：退回原页，视图交给 hideTools
     } else if (state.base === 'tool') {
       state.base = 'home';
       state.toolId = null;
@@ -1875,11 +2042,22 @@
           }
           if (s === 'start' || s === 'run') delete faultSeen[id];   // 再跑一次，之后再坏还要报
           if (s === 'ghost' || s === 'err') delete closing[id];   // 关完了，卡会消失
+          // 硬规矩：工具一旦亮红灯（err），只要用户点的是它 / 正在看它，就必须停在报错界面。
+          // 视图永远不会来了（进程没了），别让 pendingTool 把页面卡在原地。
+          // 落页与故障页写入是同一个 render，同帧完成，标题与故障内容一起淡入 400ms。
+          if (s === 'err' || s === 'ghost') {
+            if (state.pendingTool === id) {
+              enterToolPage(id);
+            }
+          }
           renderSidebar();
           renderGrid();
           renderRunArea();
           syncChrome();
         });
+      }
+      if (shell && shell.toolViewReady && shell.toolViewReady.connect) {
+        shell.toolViewReady.connect(onViewReady);   // 视图露脸了，这时才切页
       }
       if (shell && shell.memory && shell.memory.connect) {
         shell.memory.connect(function (json) {
