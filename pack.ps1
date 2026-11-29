@@ -50,6 +50,16 @@ Copy-Item (Join-Path $root 'updater\SusaUpdater.exe') $dist -Force
 # 启动会自建 tools\ data\，updates\ 归更新用；预置空目录省得首次启动报错
 foreach ($d in 'tools','data','updates') { New-Item -ItemType Directory (Join-Path $dist $d) -Force | Out-Null }
 
+# 清单：每个文件的 sha256，供更新器解压后逐个核对（防下载残缺/解压半截）
+# 格式：<sha256>  <相对包根的路径，正斜杠>
+$manifest = Join-Path $dist 'manifest.txt'
+$lines = New-Object System.Collections.Generic.List[string]
+Get-ChildItem $dist -Recurse -File | Where-Object { $_.Name -ne 'manifest.txt' } | ForEach-Object {
+  $rel = $_.FullName.Substring($dist.Length + 1).Replace('\', '/')
+  $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+  $lines.Add("$h  $rel")
+}
+[System.IO.File]::WriteAllLines($manifest, $lines, (New-Object System.Text.UTF8Encoding($false)))
 
 # 包内带一层顶层目录（与 zip 同名），避免用户「解压到当前文件夹」时几十个文件散落一地
 $zip = Join-Path $root "dist\SUSA-Toolbox-$Version-win64.zip"
@@ -60,6 +70,6 @@ $files = (Get-ChildItem $dist -Recurse -File).Count
 $mb = [math]::Round((Get-Item $zip).Length / 1MB, 2)
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 "包目录: $dist"
-"文件数: $files"
+"文件数: $files (含 manifest.txt)"
 "zip: $zip  ($mb MB)"
 "sha256: $sha"

@@ -7,6 +7,9 @@
 // 带窗口：全程显示状态与进度条。窗口不允许中途关闭（关掉会留下半个安装）。
 #include <windows.h>
 #include <shellapi.h>
+#include <dwmapi.h>
+#include <bcrypt.h>
+#include <shlobj.h>
 #include <string>
 #include <vector>
 #include <cstdarg>
@@ -148,73 +151,269 @@ static std::wstring TarExe() {
 }
 
 // ---------------------------------------------------------------- UI
+//
+// B 方案：400×210 无边框圆角卡片。
+//   顶部   [SUSA]  正在更新到 0.1.0-alpha.4
+//   中部   准备 ─ 解压 ─ 备份 ─ 复制 ─ 重启（圆点 + 连线，走过的打勾）
+//   下部   进度条 + 动作明细 + 百分比
+//   底部   状态点 + 一句结果提示
+
+struct UiTheme {
+    COLORREF panel, txt, txtHi, dim, line, acc, run, plate, plateTxt, track;
+};
 
 static HWND          g_wnd = nullptr;
-static HFONT         g_font = nullptr;
+static HFONT         g_fontTitle = nullptr;
+static HFONT         g_fontBody = nullptr;
 static HFONT         g_fontSmall = nullptr;
+static HFONT         g_fontBadge = nullptr;
+static HFONT         g_fontBrand = nullptr;
+static HFONT         g_fontNum   = nullptr;
+static UiTheme       g_th = {};
 static int           g_pct = -1;          // -1 = 不确定态（跑马灯）
 static int           g_marquee = 0;
-static std::wstring  g_stage = L"正在准备…";
+static int           g_step = 0;          // 0 准备 1 解压 2 备份 3 复制 4 重启
+static int           g_failed = -1;       // >=0 = 停在哪一步失败
+static bool          g_finished = false;
+static std::wstring  g_title = L"正在更新";
 static std::wstring  g_detail;
+static std::wstring  g_footer = L"安装完成后自动重启";
 static bool          g_done = false;
 
 #define ID_TIMER_MARQUEE 1
+#define UI_W 400
+#define UI_H 216
+#define UI_PAD 22
 
-static void UiPaint(HWND hwnd) {
+static const wchar_t* kStepNames[5] = { L"准备", L"解压", L"备份", L"复制", L"重启" };
+
+// 跟随系统浅色/深色
+static void LoadUiTheme()
+{
+    DWORD light = 1, sz = sizeof(light), type = 0;
+    HKEY k = nullptr;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER,
+                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                        0, KEY_READ, &k) == ERROR_SUCCESS) {
+        ::RegQueryValueExW(k, L"AppsUseLightTheme", nullptr, &type, (BYTE*)&light, &sz);
+        ::RegCloseKey(k);
+    }
+    if (light != 0) {
+        g_th.panel    = RGB(245, 244, 242);
+        g_th.txt      = RGB(43, 43, 49);
+        g_th.txtHi    = RGB(23, 23, 26);
+        g_th.dim      = RGB(141, 137, 131);
+        g_th.line     = RGB(226, 224, 220);
+        g_th.acc      = RGB(217, 58, 63);
+        g_th.run      = RGB(46, 139, 87);
+        g_th.plate    = RGB(24, 23, 26);
+        g_th.plateTxt = RGB(245, 244, 242);
+        g_th.track    = RGB(236, 234, 230);
+    } else {
+        g_th.panel    = RGB(24, 23, 26);
+        g_th.txt      = RGB(232, 232, 234);
+        g_th.txtHi    = RGB(255, 255, 255);
+        g_th.dim      = RGB(138, 135, 146);
+        g_th.line     = RGB(58, 57, 62);
+        g_th.acc      = RGB(229, 72, 77);
+        g_th.run      = RGB(63, 185, 80);
+        g_th.plate    = RGB(245, 244, 242);
+        g_th.plateTxt = RGB(24, 23, 26);
+        g_th.track    = RGB(40, 39, 45);
+    }
+}
+
+// 设计稿按 96dpi 画；高分屏上按实际 DPI 放大，不然窗口被系统拉伸、内容缩在左上角。
+static int g_dpi = 96;
+static inline int S(int v) { return ::MulDiv(v, g_dpi, 96); }
+
+static void FillRoundRect(HDC dc, const RECT& r, int rad, COLORREF col)
+{
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    HBRUSH b = ::CreateSolidBrush(col);
+    HPEN   p = ::CreatePen(PS_SOLID, 1, col);
+    HGDIOBJ ob = ::SelectObject(dc, b);
+    HGDIOBJ op = ::SelectObject(dc, p);
+    ::RoundRect(dc, r.left, r.top, r.right, r.bottom, rad * 2, rad * 2);
+    ::SelectObject(dc, ob);
+    ::SelectObject(dc, op);
+    ::DeleteObject(b);
+    ::DeleteObject(p);
+}
+
+static void CircleDot(HDC dc, int cx, int cy, int rad, COLORREF fill, COLORREF stroke, int sw)
+{
+    HBRUSH b = ::CreateSolidBrush(fill);
+    HPEN   p = ::CreatePen(PS_SOLID, sw, stroke);
+    HGDIOBJ ob = ::SelectObject(dc, b);
+    HGDIOBJ op = ::SelectObject(dc, p);
+    ::Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
+    ::SelectObject(dc, ob);
+    ::SelectObject(dc, op);
+    ::DeleteObject(b);
+    ::DeleteObject(p);
+}
+
+static void DrawCheck(HDC dc, int cx, int cy, COLORREF col)
+{
+    HPEN p = ::CreatePen(PS_SOLID, 2, col);
+    HGDIOBJ op = ::SelectObject(dc, p);
+    ::MoveToEx(dc, cx - 3, cy, nullptr);
+    ::LineTo(dc, cx - 1, cy + 3);
+    ::LineTo(dc, cx + 4, cy - 3);
+    ::SelectObject(dc, op);
+    ::DeleteObject(p);
+}
+
+static void DrawCross(HDC dc, int cx, int cy, COLORREF col)
+{
+    HPEN p = ::CreatePen(PS_SOLID, 2, col);
+    HGDIOBJ op = ::SelectObject(dc, p);
+    ::MoveToEx(dc, cx - 3, cy - 3, nullptr);
+    ::LineTo(dc, cx + 3, cy + 3);
+    ::MoveToEx(dc, cx + 3, cy - 3, nullptr);
+    ::LineTo(dc, cx - 3, cy + 3);
+    ::SelectObject(dc, op);
+    ::DeleteObject(p);
+}
+
+static void UiPaint(HWND hwnd)
+{
     PAINTSTRUCT ps;
     HDC dc = ::BeginPaint(hwnd, &ps);
     RECT rc;
     ::GetClientRect(hwnd, &rc);
 
-    // 背景
-    HBRUSH bg = ::CreateSolidBrush(RGB(250, 250, 252));
+    HBRUSH bg = ::CreateSolidBrush(g_th.panel);
     ::FillRect(dc, &rc, bg);
     ::DeleteObject(bg);
-
     ::SetBkMode(dc, TRANSPARENT);
-    ::SetTextColor(dc, RGB(28, 30, 36));
 
-    // 标题行
-    HGDIOBJ old = ::SelectObject(dc, g_font);
-    RECT rt = { 24, 24, rc.right - 24, 52 };
-    ::DrawTextW(dc, g_stage.c_str(), -1, &rt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    const int right = rc.right - UI_PAD;
 
-    // 明细行
-    ::SelectObject(dc, g_fontSmall);
-    ::SetTextColor(dc, RGB(120, 124, 134));
-    RECT rd = { 24, 52, rc.right - 24, 76 };
-    ::DrawTextW(dc, g_detail.c_str(), -1, &rd, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    // ── 品牌行：[SUSA] Toolbox
+    RECT badge = { UI_PAD, 16, UI_PAD + 52, 36 };
+    FillRoundRect(dc, badge, 5, g_th.plate);
+    ::SelectObject(dc, g_fontBadge);
+    ::SetTextColor(dc, g_th.plateTxt);
+    RECT bt = badge;
+    ::DrawTextW(dc, L"SUSA", -1, &bt, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
 
-    // 进度条外框 + 填充
-    RECT bar = { 24, 92, rc.right - 24, 104 };
-    HBRUSH frameBr = ::CreateSolidBrush(RGB(226, 228, 234));
-    ::FillRect(dc, &bar, frameBr);
-    ::DeleteObject(frameBr);
+    ::SelectObject(dc, g_fontBrand);
+    ::SetTextColor(dc, g_th.txtHi);
+    RECT tb = { badge.right + 7, 16, right, 36 };
+    ::DrawTextW(dc, L"Toolbox", -1, &tb, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
 
-    RECT fill = bar;
-    ::InflateRect(&fill, -2, -2);
-    if (g_pct >= 0) {
-        int w = (fill.right - fill.left) * (g_pct > 100 ? 100 : g_pct) / 100;
+    // ── 标题行
+    ::SelectObject(dc, g_fontBody);
+    ::SetTextColor(dc, g_th.dim);
+    RECT tt = { UI_PAD, 46, right, 64 };
+    ::DrawTextW(dc, g_title.c_str(), -1, &tt, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+
+    // ── 步骤指示
+    const int dotY = 94;
+    const int dotR = 8;
+    const int gap = (right - UI_PAD) / 4;
+
+    for (int i = 0; i < 5; ++i) {
+        const int cx = UI_PAD + gap * i;
+
+        if (i < 4) {
+            const int nx = UI_PAD + gap * (i + 1);
+            bool segDone = g_finished || (g_failed < 0 ? (i < g_step) : (i < g_failed));
+            RECT ln = { cx + dotR + 6, dotY - 1, nx - dotR - 6, dotY + 1 };
+            if (ln.right > ln.left) {
+                HBRUSH b = ::CreateSolidBrush(segDone ? g_th.acc : g_th.line);
+                ::FillRect(dc, &ln, b);
+                ::DeleteObject(b);
+            }
+        }
+
+        const bool done    = g_finished || (g_failed < 0 ? (i < g_step) : (i < g_failed));
+        const bool current = (g_failed < 0) && (i == g_step) && !g_finished;
+        const bool bad     = (g_failed == i);
+
+        if (done) {
+            CircleDot(dc, cx, dotY, dotR, g_th.acc, g_th.acc, 1);
+            DrawCheck(dc, cx, dotY, g_th.panel);
+        } else if (bad) {
+            CircleDot(dc, cx, dotY, dotR, g_th.acc, g_th.acc, 1);
+            DrawCross(dc, cx, dotY, g_th.panel);
+        } else if (current) {
+            wchar_t num[8];
+            _snwprintf_s(num, _countof(num), _TRUNCATE, L"%d", i + 1);
+            CircleDot(dc, cx, dotY, dotR, g_th.panel, g_th.acc, 2);
+            ::SelectObject(dc, g_fontSmall);
+            ::SetTextColor(dc, g_th.acc);
+            RECT nr = { cx - 12, dotY - 10, cx + 12, dotY + 10 };
+            ::DrawTextW(dc, num, -1, &nr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
+        } else {
+            wchar_t num[8];
+            _snwprintf_s(num, _countof(num), _TRUNCATE, L"%d", i + 1);
+            CircleDot(dc, cx, dotY, dotR, g_th.panel, g_th.line, 2);
+            ::SelectObject(dc, g_fontSmall);
+            ::SetTextColor(dc, g_th.dim);
+            RECT nr = { cx - 12, dotY - 10, cx + 12, dotY + 10 };
+            ::DrawTextW(dc, num, -1, &nr, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
+        }
+
+        ::SelectObject(dc, g_fontSmall);
+        ::SetTextColor(dc, (done || current) ? g_th.txtHi : g_th.dim);
+        RECT lr = { cx - gap / 2 + 4, dotY + 15, cx + gap / 2 - 4, dotY + 33 };
+        ::DrawTextW(dc, kStepNames[i], -1, &lr, DT_CENTER | DT_SINGLELINE | DT_TOP | DT_END_ELLIPSIS);
+    }
+
+    // ── 进度条
+    RECT track = { UI_PAD, 144, right, 150 };
+    FillRoundRect(dc, track, 3, g_th.track);
+    RECT fill = track;
+    if (g_finished || g_failed >= 0) {
+        // 完成/失败都画满：一个是绿，一个是红，颜色自己说明结果
+    } else if (g_pct >= 0) {
+        int w = (track.right - track.left) * (g_pct > 100 ? 100 : g_pct) / 100;
         fill.right = fill.left + w;
     } else {
-        // 跑马灯：一段 30% 宽的块在里头来回滑
-        int span = fill.right - fill.left;
+        int span = track.right - track.left;
         int bw = span * 30 / 100;
         int x = (span - bw) * g_marquee / 100;
         fill.left += x;
         fill.right = fill.left + bw;
     }
-    if (fill.right > fill.left) {
-        HBRUSH fg = ::CreateSolidBrush(g_done ? RGB(64, 160, 96) : RGB(120, 140, 240));
-        ::FillRect(dc, &fill, fg);
-        ::DeleteObject(fg);
+    if (fill.right - fill.left >= 6) {
+        FillRoundRect(dc, fill, 3, (g_failed >= 0) ? g_th.acc : (g_finished ? g_th.run : g_th.acc));
     }
 
-    ::SelectObject(dc, old);
+    // ── 动作明细 + 百分比
+    ::SelectObject(dc, g_fontBody);
+    ::SetTextColor(dc, g_th.txt);
+    RECT dr = { UI_PAD, 158, right - 58, 178 };
+    ::DrawTextW(dc, g_detail.c_str(), -1, &dr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+
+    if (g_pct >= 0 || g_finished || g_failed >= 0) {
+        wchar_t pb[16];
+        int shown = g_failed >= 0 ? 0 : (g_finished ? 100 : (g_pct > 100 ? 100 : g_pct));
+        if (g_failed >= 0) _snwprintf_s(pb, _countof(pb), _TRUNCATE, L"失败");
+        else               _snwprintf_s(pb, _countof(pb), _TRUNCATE, L"%d%%", shown);
+        ::SelectObject(dc, g_fontBody);
+        ::SetTextColor(dc, g_th.txtHi);
+        RECT pr = { right - 54, 158, right, 178 };
+        ::DrawTextW(dc, pb, -1, &pr, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP);
+    }
+
+    // ── 底部状态
+    const int stY = 194;
+    COLORREF dotCol = (g_failed >= 0) ? g_th.acc : g_th.run;
+    CircleDot(dc, UI_PAD + 3, stY, 3, dotCol, dotCol, 1);
+    ::SelectObject(dc, g_fontSmall);
+    ::SetTextColor(dc, g_th.dim);
+    RECT fr = { UI_PAD + 13, stY - 10, right, stY + 10 };
+    ::DrawTextW(dc, g_footer.c_str(), -1, &fr, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+
     ::EndPaint(hwnd, &ps);
 }
 
-static LRESULT CALLBACK UiProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+static LRESULT CALLBACK UiProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
     switch (msg) {
     case WM_PAINT:
         UiPaint(hwnd);
@@ -227,6 +426,10 @@ static LRESULT CALLBACK UiProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_ERASEBKGND:
         return 1;
+    case WM_NCHITTEST:
+        return HTCAPTION;            // 无边框：整块可拖
+    case WM_NCLBUTTONDBLCLK:
+        return 0;
     case WM_CLOSE:
         // 更新过程中关窗会留下半个安装，这里只降到底层提示，不真的关
         if (!g_done) ::MessageBeep(MB_ICONWARNING);
@@ -239,7 +442,8 @@ static LRESULT CALLBACK UiProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-static void UiPump() {
+static void UiPump()
+{
     MSG msg;
     while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
         ::TranslateMessage(&msg);
@@ -247,7 +451,10 @@ static void UiPump() {
     }
 }
 
-static void UiInit() {
+static void UiInit()
+{
+    LoadUiTheme();
+
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     wc.lpfnWndProc = UiProc;
@@ -256,18 +463,27 @@ static void UiInit() {
     wc.lpszClassName = L"SusaUpdaterWnd";
     ::RegisterClassExW(&wc);
 
-    const int w = 440, h = 136;
     int sw = ::GetSystemMetrics(SM_CXSCREEN), sh = ::GetSystemMetrics(SM_CYSCREEN);
     g_wnd = ::CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"SUSA Toolbox 更新",
-                              WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                              (sw - w) / 2, (sh - h) / 2, w, h,
+                              WS_POPUP | WS_SYSMENU,
+                              (sw - UI_W) / 2, (sh - UI_H) / 2, UI_W, UI_H,
                               nullptr, nullptr, wc.hInstance, nullptr);
     if (!g_wnd) return;
 
-    g_font = ::CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET,
-                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH, L"Microsoft YaHei UI");
-    g_fontSmall = ::CreateFontW(-13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+    // 圆角：直径 26 ≈ 半径 13，和工具箱窗口的 12 差半个像素
+    HRGN rgn = ::CreateRoundRectRgn(0, 0, UI_W + 1, UI_H + 1, 26, 26);
+    ::SetWindowRgn(g_wnd, rgn, TRUE);
+
+    g_fontTitle = ::CreateFontW(-S(19), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                DEFAULT_PITCH, L"Microsoft YaHei UI");
+    g_fontBody  = ::CreateFontW(-S(17), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                DEFAULT_PITCH, L"Microsoft YaHei UI");
+    g_fontSmall = ::CreateFontW(-S(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                DEFAULT_PITCH, L"Microsoft YaHei UI");
+    g_fontBadge = ::CreateFontW(-S(17), 0, 0, 0, FW_HEAVY, 0, 0, 0, DEFAULT_CHARSET,
                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
                                 DEFAULT_PITCH, L"Microsoft YaHei UI");
 
@@ -277,10 +493,11 @@ static void UiInit() {
     UiPump();
 }
 
-// pct < 0 表示不确定态
-static void UiSet(int pct, const wchar_t* stage, const wchar_t* detail) {
+// step 决定五个圆点走到哪；pct < 0 表示不确定态
+static void UiSet(int step, int pct, const wchar_t* detail)
+{
+    if (step >= 0 && step < 5) g_step = step;
     g_pct = pct;
-    if (stage) g_stage = stage;
     if (detail) g_detail = detail;
     if (!g_wnd) return;
     ::InvalidateRect(g_wnd, nullptr, FALSE);
@@ -288,7 +505,44 @@ static void UiSet(int pct, const wchar_t* stage, const wchar_t* detail) {
     UiPump();
 }
 
-static void UiSleep(int ms) {
+static void UiTitle(const std::wstring& t)
+{
+    g_title = t;
+    if (g_wnd) ::InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// 成功收尾
+static void UiDone(const std::wstring& footer)
+{
+    g_finished = true;
+    g_failed = -1;
+    g_pct = 100;
+    g_step = 4;
+    g_detail = L"已安装新版本";
+    g_footer = footer;
+    if (g_wnd) {
+        ::InvalidateRect(g_wnd, nullptr, FALSE);
+        ::UpdateWindow(g_wnd);
+        UiPump();
+    }
+}
+
+// 失败收尾：停在哪一步就红叉在哪一步
+static void UiFail(int step, const wchar_t* reason, const std::wstring& footer)
+{
+    g_failed = (step >= 0 && step < 5) ? step : g_step;
+    g_finished = false;
+    g_detail = reason ? reason : L"";
+    g_footer = footer;
+    if (g_wnd) {
+        ::InvalidateRect(g_wnd, nullptr, FALSE);
+        ::UpdateWindow(g_wnd);
+        UiPump();
+    }
+}
+
+static void UiSleep(int ms)
+{
     // 分段泵消息，别让窗口变成白块
     const int step = 25;
     for (int t = 0; t < ms; t += step) {
@@ -297,7 +551,8 @@ static void UiSleep(int ms) {
     }
 }
 
-static void UiClose() {
+static void UiClose()
+{
     g_done = true;
     if (g_wnd) {
         ::KillTimer(g_wnd, ID_TIMER_MARQUEE);
@@ -305,14 +560,249 @@ static void UiClose() {
         g_wnd = nullptr;
         UiPump();
     }
-    if (g_font) { ::DeleteObject(g_font); g_font = nullptr; }
+    if (g_fontTitle) { ::DeleteObject(g_fontTitle); g_fontTitle = nullptr; }
+    if (g_fontBody)  { ::DeleteObject(g_fontBody);  g_fontBody  = nullptr; }
     if (g_fontSmall) { ::DeleteObject(g_fontSmall); g_fontSmall = nullptr; }
+    if (g_fontBadge) { ::DeleteObject(g_fontBadge); g_fontBadge = nullptr; }
+    if (g_fontBrand) { ::DeleteObject(g_fontBrand); g_fontBrand = nullptr; }
+    if (g_fontNum)   { ::DeleteObject(g_fontNum);   g_fontNum   = nullptr; }
 }
 
+
+// ---------------------------------------------------------------- v2 helpers
+
+// 从包名解析版本：...\SUSA-Toolbox-0.1.0-alpha.4-win64.zip -> 0.1.0-alpha.4
+static std::wstring VersionFromPackage(const std::wstring& pkg)
+{
+    std::wstring n = pkg;
+    size_t s = n.find_last_of(L"\\/");
+    if (s != std::wstring::npos) n = n.substr(s + 1);
+    size_t dot = n.find_last_of(L'.');
+    if (dot != std::wstring::npos) n = n.substr(0, dot);
+
+    const std::wstring pre = L"SUSA-Toolbox-";
+    if (n.size() > pre.size() && NormPath(n.substr(0, pre.size())) == NormPath(pre))
+        n = n.substr(pre.size());
+    const std::wstring suf = L"-win64";
+    if (n.size() > suf.size() && NormPath(n.substr(n.size() - suf.size())) == NormPath(suf))
+        n = n.substr(0, n.size() - suf.size());
+
+    for (size_t i = 0; i < n.size(); ++i)
+        if (n[i] >= L'0' && n[i] <= L'9') return n;
+    return std::wstring();
+}
+
+static std::wstring WithV(const std::wstring& v)
+{
+    if (v.empty()) return v;
+    if (v[0] == L'v' || v[0] == L'V') return v;
+    return L"v" + v;
+}
+
+struct Version { int a = 0, b = 0, c = 0; int kind = 9; int build = 0; bool ok = false; };
+
+// 0.1.0-alpha.4 / v0.1.0 / 0.1.0-beta.2 ：kind 1=alpha 2=beta 3=rc 9=正式
+static Version ParseVer(const std::wstring& s)
+{
+    Version v;
+    if (s.empty()) return v;
+    size_t i = (s[0] == L'v' || s[0] == L'V') ? 1 : 0;
+    int* dst[3] = { &v.a, &v.b, &v.c };
+    int part = 0;
+    bool anyNum = false;
+    while (i < s.size() && part < 3) {
+        wchar_t ch = s[i];
+        if (ch >= L'0' && ch <= L'9') { *dst[part] = *dst[part] * 10 + (int)(ch - L'0'); anyNum = true; ++i; }
+        else if (ch == L'.') { ++part; ++i; }
+        else break;
+    }
+    if (!anyNum) return v;
+    std::wstring tail = (i < s.size()) ? s.substr(i) : std::wstring();
+    if (tail.find(L"alpha") != std::wstring::npos) v.kind = 1;
+    else if (tail.find(L"beta") != std::wstring::npos) v.kind = 2;
+    else if (tail.find(L"rc") != std::wstring::npos) v.kind = 3;
+    size_t p = tail.find_last_of(L"0123456789");
+    if (p != std::wstring::npos) {
+        size_t q = p;
+        while (q > 0 && tail[q - 1] >= L'0' && tail[q - 1] <= L'9') --q;
+        v.build = (int)wcstoul(tail.substr(q, p - q + 1).c_str(), nullptr, 10);
+    }
+    v.ok = true;
+    return v;
+}
+
+// true = 包比当前旧，应当拦下；任一方解析不出来就放行
+static bool IsDowngrade(const std::wstring& pkgVer, const std::wstring& curVer)
+{
+    Version p = ParseVer(pkgVer), c = ParseVer(curVer);
+    if (!p.ok || !c.ok) return false;
+    if (p.a != c.a) return p.a < c.a;
+    if (p.b != c.b) return p.b < c.b;
+    if (p.c != c.c) return p.c < c.c;
+    if (p.kind != c.kind) return p.kind < c.kind;
+    return p.build < c.build;
+}
+
+static bool Sha256File(const std::wstring& path, std::wstring& outHex)
+{
+    outHex.clear();
+    HANDLE f = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    std::vector<UCHAR> obj;
+    DWORD cbObj = 0, cbHash = 0, got = 0;
+    bool ok = false;
+
+    if (BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0)) &&
+        BCRYPT_SUCCESS(::BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&cbObj, sizeof(cbObj), &got, 0)) &&
+        BCRYPT_SUCCESS(::BCryptGetProperty(alg, BCRYPT_HASH_LENGTH, (PUCHAR)&cbHash, sizeof(cbHash), &got, 0))) {
+        obj.resize(cbObj ? cbObj : 1);
+        if (BCRYPT_SUCCESS(::BCryptCreateHash(alg, &h, obj.data(), cbObj, nullptr, 0, 0))) {
+            std::vector<UCHAR> buf(1 << 16);
+            DWORD rd = 0;
+            bool readOk = true;
+            for (;;) {
+                if (!::ReadFile(f, buf.data(), (DWORD)buf.size(), &rd, nullptr)) { readOk = false; break; }
+                if (rd == 0) break;
+                if (!BCRYPT_SUCCESS(::BCryptHashData(h, buf.data(), rd, 0))) { readOk = false; break; }
+            }
+            if (readOk) {
+                std::vector<UCHAR> dig(cbHash);
+                if (BCRYPT_SUCCESS(::BCryptFinishHash(h, dig.data(), cbHash, 0))) {
+                    static const wchar_t* hexd = L"0123456789abcdef";
+                    outHex.reserve((size_t)cbHash * 2);
+                    for (DWORD i = 0; i < cbHash; ++i) {
+                        outHex.push_back(hexd[dig[i] >> 4]);
+                        outHex.push_back(hexd[dig[i] & 0x0F]);
+                    }
+                    ok = true;
+                }
+            }
+            ::BCryptDestroyHash(h);
+        }
+    }
+    if (alg) ::BCryptCloseAlgorithmProvider(alg, 0);
+    ::CloseHandle(f);
+    return ok;
+}
+
+static unsigned long long FreeBytesAt(const std::wstring& dir)
+{
+    ULARGE_INTEGER avail;
+    avail.QuadPart = 0;
+    if (::GetDiskFreeSpaceExW(dir.c_str(), &avail, nullptr, nullptr)) return avail.QuadPart;
+    return 0;
+}
+
+static bool CanWriteDir(const std::wstring& dir)
+{
+    std::wstring probe = Join(dir, L".susa-write-probe.tmp");
+    HANDLE h = ::CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    ::CloseHandle(h);
+    return true;
+}
+
+// 用户数据区：这三个目录一律不覆盖（包里只有空目录，真内容归用户）
+static bool IsUserArea(const std::wstring& rel)
+{
+    std::wstring n = NormPath(rel);
+    return n == L"data" || n.rfind(L"data/", 0) == 0 ||
+           n == L"tools" || n.rfind(L"tools/", 0) == 0 ||
+           n == L"updates" || n.rfind(L"updates/", 0) == 0;
+}
+
+// manifest.txt 每行 "<sha256>  <相对路径>"；返回 false 表示校验失败
+static bool VerifyManifest(const std::wstring& src, std::wstring& badRel)
+{
+    badRel.clear();
+    std::wstring mf = Join(src, L"manifest.txt");
+    HANDLE f = ::CreateFileW(mf.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) { LogF(L"manifest.txt absent, skip content verify"); return true; }
+
+    LARGE_INTEGER sz{};
+    ::GetFileSizeEx(f, &sz);
+    if (sz.QuadPart <= 0 || sz.QuadPart > (16 << 20)) { ::CloseHandle(f); LogF(L"manifest.txt odd size, skip verify"); return true; }
+    std::string raw((size_t)sz.QuadPart, '\0');
+    DWORD rd = 0;
+    ::ReadFile(f, &raw[0], (DWORD)raw.size(), &rd, nullptr);
+    ::CloseHandle(f);
+    raw.resize(rd);
+
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), nullptr, 0);
+    std::wstring text((size_t)(wlen > 0 ? wlen : 0), L'\0');
+    if (wlen > 0) ::MultiByteToWideChar(CP_UTF8, 0, raw.c_str(), (int)raw.size(), &text[0], wlen);
+
+    int checked = 0, missing = 0;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find(L'\n', pos);
+        if (eol == std::wstring::npos) eol = text.size();
+        std::wstring line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
+        if (line.size() < 66) continue;
+
+        std::wstring want = line.substr(0, 64);
+        std::wstring rel = line.substr(64);
+        size_t p = rel.find_first_not_of(L" ");
+        if (p == std::wstring::npos) continue;
+        rel = rel.substr(p);
+        for (size_t i = 0; i < rel.size(); ++i) if (rel[i] == L'/') rel[i] = L'\\';
+
+        std::wstring full = Join(src, rel);
+        if (!Exists(full)) { ++missing; badRel = rel; LogF(L"manifest: missing file %s", rel.c_str()); break; }
+
+        std::wstring got;
+        if (!Sha256File(full, got)) { ++missing; badRel = rel; LogF(L"manifest: cannot hash %s", rel.c_str()); break; }
+        if (NormPath(got) != NormPath(want)) {
+            badRel = rel;
+            LogF(L"manifest: hash mismatch %s (want %s got %s)", rel.c_str(), want.c_str(), got.c_str());
+            break;
+        }
+        ++checked;
+    }
+    LogF(L"manifest verified %d file(s)%s", checked, badRel.empty() ? L"" : L" (FAILED)");
+    return badRel.empty();
+}
+
+// updates\*.log 只留最近 keep 份（含本次这份）
+static void TrimLogs(const std::wstring& updDir, size_t keep)
+{
+    std::vector<std::wstring> names;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = ::FindFirstFileW((updDir + L"\\updater-*.log").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        names.push_back(fd.cFileName);
+    } while (::FindNextFileW(h, &fd));
+    ::FindClose(h);
+    if (names.size() <= keep) return;
+    for (size_t i = 0; i < names.size(); ++i)
+        for (size_t j = i + 1; j < names.size(); ++j)
+            if (NormPath(names[j]) > NormPath(names[i])) { std::wstring t = names[i]; names[i] = names[j]; names[j] = t; }
+    for (size_t i = keep; i < names.size(); ++i) {
+        ::DeleteFileW(Join(updDir, names[i]).c_str());
+        LogF(L"removed old log: %s", names[i].c_str());
+    }
+}
 // ---------------------------------------------------------------- main flow
 
 int wmain(int argc, wchar_t** argv) {
-    std::wstring root, pkg, tag, relaunch = L"SUSA Toolbox.exe";
+    // 同一时间只允许一个更新器（避免连点两次、或两个实例互相踩文件）
+    HANDLE one = ::CreateMutexW(nullptr, TRUE, L"Global\\SusaToolboxUpdater");
+    if (one && ::GetLastError() == ERROR_ALREADY_EXISTS) {
+        ::CloseHandle(one);
+        return 6;
+    }
+
+    std::wstring root, pkg, tag, cur, relaunch = L"SUSA Toolbox.exe";
     DWORD pid = 0;
     bool hasPid = false;
 
@@ -337,6 +827,8 @@ int wmain(int argc, wchar_t** argv) {
         } else if (a == L"--relaunch") {
             if (!take(v)) return 5;
             if (!v.empty()) relaunch = v;
+        } else if (a == L"--current") {
+            if (!take(cur)) return 5;
         }
     }
 
@@ -370,7 +862,14 @@ int wmain(int argc, wchar_t** argv) {
     LogF(L"exe=%s", logPath.c_str());
 
     UiInit();
-    UiSet(-1, L"正在等待工具箱退出…", tag.c_str());
+    // 版号以包名为准（用户看到的就是下载下来的那个文件）；包名解析不出来才退回 --tag
+    std::wstring pkgVer = VersionFromPackage(pkg);
+    if (pkgVer.empty()) pkgVer = tag;
+    std::wstring shownVer = WithV(pkgVer);
+    LogF(L"version shown=%s (package=%s tag=%s current=%s)",
+         shownVer.c_str(), pkgVer.c_str(), tag.c_str(), cur.c_str());
+    UiTitle(std::wstring(L"正在更新到 ") + shownVer);
+    UiSet(0, -1, L"正在等待工具箱退出…");
 
     auto restartApp = [&]() {
         std::wstring app = Join(root, relaunch);
@@ -390,7 +889,8 @@ int wmain(int argc, wchar_t** argv) {
 
     auto failWith = [&](int code, const wchar_t* msg) -> int {
         LogF(L"exit code %d", code);
-        UiSet(100, msg, L"已回滚，工具箱内容没有被改动");
+        UiTitle(L"更新失败，已回滚");
+        UiFail(g_step, msg, L"旧版本保持原样，正在重新打开");
         UiSleep(2600);
         UiClose();
         restartApp();     // 失败也要把程序带回来，否则用户看到的是「程序没了」
@@ -400,6 +900,32 @@ int wmain(int argc, wchar_t** argv) {
     if (!Exists(pkg)) {
         LogF(L"package missing: %s", pkg.c_str());
         return failWith(5, L"更新包不见了");
+    }
+
+    // ---- 0. 预检：写权限、磁盘空间、降级保护（都在动文件之前）
+    if (!CanWriteDir(root)) {
+        LogF(L"preflight: root not writable: %s", root.c_str());
+        UiSet(0, -1, L"没有写入权限");
+        return failWith(5, L"没有写入权限，请用管理员身份运行");
+    }
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        unsigned long long pkgSize = 0;
+        if (::GetFileAttributesExW(pkg.c_str(), GetFileExInfoStandard, &fa))
+            pkgSize = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        // 峰值用量：包本身 + 解压一份 + 备份一份，再留 64MB 余量
+        unsigned long long need = pkgSize * 3 + (64ull << 20);
+        unsigned long long freeB = FreeBytesAt(root);
+        LogF(L"preflight: free=%llu MB, need=%llu MB", freeB >> 20, need >> 20);
+        if (freeB != 0 && freeB < need) {
+            UiSet(0, -1, L"磁盘空间不足");
+            return failWith(3, L"磁盘空间不够，先清点空间再更新");
+        }
+    }
+    if (!cur.empty() && !pkgVer.empty() && IsDowngrade(pkgVer, cur)) {
+        LogF(L"preflight: downgrade refused (%s -> %s)", cur.c_str(), pkgVer.c_str());
+        UiSet(0, -1, L"这是旧版本，已停止");
+        return failWith(5, L"这个包比当前版本还老，已停止更新");
     }
 
     // ---- 1. wait for the main process to exit
@@ -428,7 +954,7 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     // ---- 2. stage dir
-    UiSet(-1, L"正在清理旧文件…", tag.c_str());
+    UiSet(0, -1, L"正在清理旧文件…");
     std::wstring stage = Join(updDir, std::wstring(L"_stage-") + tag);
     if (!DeleteTree(stage)) {
         LogF(L"cannot clean stale stage dir: %s", stage.c_str());
@@ -441,7 +967,7 @@ int wmain(int argc, wchar_t** argv) {
     LogF(L"stage dir: %s", stage.c_str());
 
     // ---- 3. extract with bsdtar
-    UiSet(-1, L"正在解压更新包…", tag.c_str());
+    UiSet(1, -1, L"正在解压更新包…");
     std::wstring cmd = L"\"" + TarExe() + L"\" -xf \"" + pkg + L"\" -C \"" + stage + L"\"";
     LogF(L"extract: %s", cmd.c_str());
     DWORD rc = RunAndWait(cmd);
@@ -481,6 +1007,15 @@ int wmain(int argc, wchar_t** argv) {
     LogF(L"extracted %zu file(s)", files.size());
     const int total = (int)files.size();
 
+    // ---- 4b. 包完整性：拿 manifest.txt 逐个核对，坏一个就停（此时还没动过任何文件）
+    {
+        std::wstring bad;
+        if (!VerifyManifest(src, bad)) {
+            DeleteTree(stage);
+            return failWith(3, L"更新包内容不完整，请重新下载");
+        }
+    }
+
     // 自己正在运行的这份 exe：任何时候都拷不动（共享冲突），必须跳过
     wchar_t selfBuf[MAX_PATH * 4];
     DWORD selfLen = ::GetModuleFileNameW(nullptr, selfBuf, _countof(selfBuf));
@@ -491,10 +1026,12 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring backup = Join(updDir, std::wstring(L"backup-") + ts);
     EnsureDir(backup);
     std::vector<std::wstring> backed;
+    std::vector<std::wstring> created;   // 原来不存在的新增文件：失败回滚时要删掉，否则留一堆孤儿
     for (int i = 0; i < total; ++i) {
         const std::wstring& rel = files[(size_t)i];
+        if (IsUserArea(rel)) { LogF(L"skip user data: %s", rel.c_str()); continue; }
         std::wstring dst = Join(root, rel);
-        if (!Exists(dst)) continue;
+        if (!Exists(dst)) { created.push_back(rel); continue; }
         if (!CopyOne(dst, Join(backup, rel))) {
             LogF(L"backup copy failed: %s err=%lu", rel.c_str(), ::GetLastError());
             DeleteTree(stage);
@@ -505,7 +1042,7 @@ int wmain(int argc, wchar_t** argv) {
         if ((i % 4) == 0) {
             wchar_t det[64];
             _snwprintf_s(det, _countof(det), _TRUNCATE, L"%d / %d", i + 1, total);
-            UiSet(5 + 30 * (i + 1) / (total ? total : 1), L"正在备份原文件…", det);
+            UiSet(2, 5 + 30 * (i + 1) / (total ? total : 1), det);
         }
     }
     LogF(L"backup dir: %s (%zu file(s) saved)", backup.c_str(), backed.size());
@@ -513,18 +1050,33 @@ int wmain(int argc, wchar_t** argv) {
     // ---- 6. copy stage -> root
     int copied = 0;
     int skippedSelf = 0;
+    int skippedUser = 0;
+    std::wstring newUpdater;      // 新版更新器，退出时替换自己
     std::wstring failedRel;
     for (int i = 0; i < total; ++i) {
         const std::wstring& rel = files[(size_t)i];
+        if (IsUserArea(rel)) { ++skippedUser; continue; }
         std::wstring dst = Join(root, rel);
         if (SamePath(dst, selfPath)) {
-            LogF(L"skip running updater itself: %s", rel.c_str());
+            // 正在运行的这份自己拷不动：先把新版放进 updates\，走的时候再换上去
+            std::wstring staged = Join(updDir, L"SusaUpdater.new.exe");
+            if (CopyOne(Join(src, rel), staged)) {
+                newUpdater = staged;
+                LogF(L"updater staged: %s", staged.c_str());
+            } else {
+                LogF(L"updater stage failed err=%lu", ::GetLastError());
+            }
             ++skippedSelf;
         } else if (!CopyOne(Join(src, rel), dst)) {
             DWORD err = ::GetLastError();
-            // err=32/5：多半是杀软或索引服务短暂占用，等一下再试一次
-            ::Sleep(150);
-            if (!CopyOne(Join(src, rel), dst)) {
+            // err=32/5：杀软、索引服务、资源管理器预览短暂占用，退避重试三次
+            bool retried = false;
+            for (int t = 0; t < 3 && !retried; ++t) {
+                ::Sleep(300);
+                UiPump();
+                retried = CopyOne(Join(src, rel), dst);
+            }
+            if (!retried) {
                 failedRel = rel;
                 LogF(L"copy failed: %s -> %s err=%lu", rel.c_str(), dst.c_str(), err);
                 break;
@@ -536,19 +1088,26 @@ int wmain(int argc, wchar_t** argv) {
         if ((i % 3) == 0) {
             wchar_t det[64];
             _snwprintf_s(det, _countof(det), _TRUNCATE, L"%d / %d", i + 1, total);
-            UiSet(35 + 60 * (i + 1) / (total ? total : 1), L"正在安装新版本…", det);
+            UiSet(3, 35 + 60 * (i + 1) / (total ? total : 1), det);
         }
     }
+    if (skippedUser) LogF(L"skipped %d user-data path(s)", skippedUser);
 
     if (!failedRel.empty()) {
         LogF(L"copy aborted after %d file(s), rolling back", copied);
-        UiSet(-1, L"安装出错，正在回滚…", failedRel.c_str());
+        UiSet(3, -1, L"安装出错，正在回滚…");
         int restored = 0;
         for (size_t i = 0; i < backed.size(); ++i) {
             if (CopyOne(Join(backup, backed[i]), Join(root, backed[i]))) ++restored;
             if ((i % 8) == 0) UiPump();
         }
-        LogF(L"rolled back (%d/%zu file(s) restored from %s)", restored, backed.size(), backup.c_str());
+        int removed = 0;
+        for (size_t i = 0; i < created.size(); ++i) {
+            if (::DeleteFileW(Join(root, created[i]).c_str())) ++removed;
+            if ((i % 16) == 0) UiPump();
+        }
+        LogF(L"rolled back (%d/%zu file(s) restored from %s, %d/%zu new file(s) removed)",
+             restored, backed.size(), backup.c_str(), removed, created.size());
         DeleteTree(stage);
         return failWith(4, L"写入文件失败，已回滚");
     }
@@ -556,8 +1115,18 @@ int wmain(int argc, wchar_t** argv) {
 
     // ---- 7. done
     DeleteTree(stage);
-    LogF(L"stage dir removed");
-    if (!Exists(Join(root, relaunch))) LogF(L"warning: relaunch target not found: %s", relaunch.c_str());
+    LogF(L"stage dir removed");    if (!Exists(Join(root, relaunch))) LogF(L"warning: relaunch target not found: %s", relaunch.c_str());
+
+    // 更新器自更新：自己拷不动自己，排到下次开机由系统替换；主程序启动时也会补一次
+    if (!newUpdater.empty()) {
+        if (::MoveFileExW(newUpdater.c_str(), selfPath.c_str(),
+                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_DELAY_UNTIL_REBOOT)) {
+            LogF(L"updater scheduled for replacement on reboot");
+        } else {
+            LogF(L"updater replacement not scheduled err=%lu (kept at %s)",
+                 ::GetLastError(), newUpdater.c_str());
+        }
+    }
 
     // 清掉旧备份，只留最近一份（每份 74 个文件，攒起来很占地方）
     {
@@ -582,11 +1151,13 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
 
-    UiSet(100, L"更新完成，正在重启…", tag.c_str());
+    UiTitle(std::wstring(L"更新完成 ") + shownVer);
+    UiDone(L"正在重启工具箱…");
     LogF(L"done");
-    UiSleep(700);
+    UiSleep(2000);
     UiClose();
     restartApp();
+    TrimLogs(updDir, 10);
     LogF(L"exit code 0");
     return 0;
 }

@@ -2035,6 +2035,8 @@ void ShellBridge::installUpdate()
         QStringLiteral("--root"), root,
         QStringLiteral("--package"), m_dlPath,
         QStringLiteral("--tag"), m_dlTag,
+        // 当前版本：更新器用它拦「下载到的包比现在还旧」的情况
+        QStringLiteral("--current"), QCoreApplication::applicationVersion(),
         QStringLiteral("--wait-pid"), QString::number(QCoreApplication::applicationPid()),
         QStringLiteral("--relaunch"), QStringLiteral("SUSA Toolbox.exe"),
     };

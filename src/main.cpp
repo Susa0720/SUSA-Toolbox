@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QEvent>
+#include <QFile>
 #include <QIcon>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -43,9 +44,21 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("SUSA Toolbox"));
     // 不设 applicationDisplayName / windowTitle：无边框窗口下系统会用它们
     // 在窗口左上角画一小块标题条，最小化还原后残留。任务栏按钮仍显示图标。
-    app.setApplicationVersion(QStringLiteral("0.1.0-alpha.3"));
+    app.setApplicationVersion(QStringLiteral("0.1.0-alpha.4"));
     // 任务栏/Alt-Tab 图标：exe 资源里的 ICO 供系统用，这里给 Qt 窗口用同一张图
     app.setWindowIcon(QIcon(QStringLiteral(":/app.png")));
+
+    // 上次更新时更新器没法覆盖自己（正在运行），新版被留在 updates\ 下；
+    // 系统排的「重启后替换」不一定跑得到，这里开机第一件事补一刀。
+    {
+        const QString dir = QCoreApplication::applicationDirPath();
+        const QString fresh = dir + QStringLiteral("/updates/SusaUpdater.new.exe");
+        if (QFile::exists(fresh)) {
+            const QString live = dir + QStringLiteral("/SusaUpdater.exe");
+            if (QFile::exists(live)) QFile::remove(live);
+            QFile::rename(fresh, live);
+        }
+    }
 
     ToolTipBlocker blocker;
     app.installEventFilter(&blocker);
